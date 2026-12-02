@@ -31,46 +31,18 @@ export default function CustomerCreateTicketPage() {
   const [searchParams] = useSearchParams();
   const preSelectedCat = searchParams.get('category') || '1';
 
-  const [formData, setFormData] = useState({
-    ticketType: 'INCIDENT', // INCIDENT, SERVICE_REQUEST, QUESTION
-    category: preSelectedCat,
-    subCategory: 'Wifi chậm hoặc chập chờn',
-    title: '',
-    description: '',
-    impact: 'PERSONAL', // PERSONAL, GROUP, BROAD
-    urgency: 'MEDIUM', // LOW, MEDIUM, HIGH
-    isClassroomEmergency: false,
-    location: '',
-    phone: '0912.345.678',
-  });
-
-  const fileInputRef = useRef(null);
-  const [attachments, setAttachments] = useState([]);
-  const [isDragging, setIsDragging] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [createdTicket, setCreatedTicket] = useState(null);
-
-  const { tickets, createTicket } = useTicketStore();
-  const { user } = useAuthStore();
-
-  const ticketTypes = [
-    { value: 'INCIDENT', label: 'Sự cố', desc: 'Dịch vụ hoặc thiết bị bị gián đoạn, hỏng hóc' },
-    { value: 'SERVICE_REQUEST', label: 'Yêu cầu dịch vụ', desc: 'Xin cấp quyền, cài đặt phần mềm, cấp thiết bị' },
-    { value: 'QUESTION', label: 'Câu hỏi / Tư vấn', desc: 'Thắc mắc về quy trình hoặc hướng dẫn kỹ thuật' },
-  ];
-
   const categories = [
     {
       id: '1',
-      name: 'Mạng LAN & Wi-Fi',
-      icon: Wifi,
-      subCategories: ['Wifi chậm hoặc chập chờn', 'Không kết nối được wifi', 'Mất mạng dây LAN', 'Yêu cầu cấp IP tĩnh'],
-    },
-    {
-      id: '2',
       name: 'Phần cứng & Thiết bị phòng học',
       icon: Laptop,
       subCategories: ['Máy chiếu không lên nguồn', 'Micro / Loa trợ giảng hỏng', 'Máy tính giảng viên không boot', 'Chuột / Bàn phím liệt'],
+    },
+    {
+      id: '2',
+      name: 'Mạng LAN & Wi-Fi',
+      icon: Wifi,
+      subCategories: ['Wifi chậm hoặc chập chờn', 'Không kết nối được wifi', 'Mất mạng dây LAN', 'Yêu cầu cấp IP tĩnh'],
     },
     {
       id: '3',
@@ -84,6 +56,37 @@ export default function CustomerCreateTicketPage() {
       icon: KeyRound,
       subCategories: ['Quên mật khẩu tài khoản trường', 'Khóa tài khoản portal sinh viên', 'Không nhận được email xác nhận', 'Cấp quyền truy cập thư mục'],
     },
+  ];
+
+  const initialCategoryObj = categories.find((c) => c.id === preSelectedCat) || categories[0];
+
+  const [formData, setFormData] = useState({
+    ticketType: 'INCIDENT', // INCIDENT, SERVICE_REQUEST, QUESTION
+    category: initialCategoryObj.id,
+    subCategory: initialCategoryObj.subCategories[0] || '',
+    title: '',
+    description: '',
+    impact: 'PERSONAL', // PERSONAL, GROUP, BROAD
+    urgency: 'MEDIUM', // LOW, MEDIUM, HIGH
+    isClassroomEmergency: false,
+    location: '',
+    phone: '0912.345.678',
+  });
+
+  const fileInputRef = useRef(null);
+  const [attachments, setAttachments] = useState([]);
+  const [fileError, setFileError] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [createdTicket, setCreatedTicket] = useState(null);
+
+  const { tickets, createTicket } = useTicketStore();
+  const { user } = useAuthStore();
+
+  const ticketTypes = [
+    { value: 'INCIDENT', label: 'Sự cố', desc: 'Dịch vụ hoặc thiết bị bị gián đoạn, hỏng hóc' },
+    { value: 'SERVICE_REQUEST', label: 'Yêu cầu dịch vụ', desc: 'Xin cấp quyền, cài đặt phần mềm, cấp thiết bị' },
+    { value: 'QUESTION', label: 'Câu hỏi / Tư vấn', desc: 'Thắc mắc về quy trình hoặc hướng dẫn kỹ thuật' },
   ];
 
   const impactLevels = [
@@ -125,20 +128,42 @@ export default function CustomerCreateTicketPage() {
     LOW: { label: 'P4 - Thấp', color: 'bg-blue-100 text-blue-800 border-blue-300' },
   };
 
-  // Duplicate Check: Check if this user already opened a ticket in this category in the last 24h
-  const existingCategoryTicket = tickets.find((t) => {
-    const isSameCategory = t.category && t.category.includes(formData.category);
-    const isOpen = t.status !== 'RESOLVED' && t.status !== 'CLOSED';
-    return isSameCategory && isOpen;
-  });
+  // Duplicate Check: Check if THIS user already opened a ticket in this category
+  const activeCategoryObj = categories.find((c) => c.id === formData.category);
+  const activeCategoryName = (activeCategoryObj?.name || '').toLowerCase();
+  const existingCategoryTicket = user
+    ? tickets.find((t) => {
+        const userEmail = (user.email || '').toLowerCase().trim();
+        const userUsername = (user.username || '').toLowerCase().trim();
+        const isOwnTicket =
+          (userEmail && (t.creatorEmail || '').toLowerCase().trim() === userEmail) ||
+          (userUsername && (t.creatorUsername || '').toLowerCase().trim() === userUsername);
+        if (!isOwnTicket) return false;
+        const isSameCategory =
+          activeCategoryName && t.category && t.category.toLowerCase().includes(activeCategoryName.split(' ')[0]);
+        const isOpen = t.status !== 'RESOLVED' && t.status !== 'CLOSED' && t.status !== 'CANCELLED';
+        return isSameCategory && isOpen;
+      })
+    : null;
 
   const processFiles = (files) => {
+    setFileError('');
     const fileArray = Array.from(files);
     if (attachments.length + fileArray.length > 5) {
-      alert('Hệ thống chỉ cho phép đính kèm tối đa 5 tệp tin theo quy định UC 2.6.1.');
+      setFileError('Hệ thống chỉ cho phép đính kèm tối đa 5 tệp tin theo quy định UC 2.6.1.');
       return;
     }
-    fileArray.forEach((file) => {
+    const maxBytes = 10 * 1024 * 1024; // 10 MB
+    const validFiles = [];
+    for (const file of fileArray) {
+      if (file.size > maxBytes) {
+        setFileError(`Tệp "${file.name}" vượt quá dung lượng tối đa 10 MB.`);
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    validFiles.forEach((file) => {
       const sizeStr =
         file.size < 1024 * 1024
           ? `${(file.size / 1024).toFixed(0)} KB`
@@ -313,13 +338,18 @@ export default function CustomerCreateTicketPage() {
           <button
             onClick={() => {
               setCreatedTicket(null);
+              setFileError('');
               setFormData({
-                category: '1',
+                ticketType: 'INCIDENT',
+                category: categories[0].id,
+                subCategory: categories[0].subCategories[0],
                 title: '',
                 description: '',
+                impact: 'PERSONAL',
                 urgency: 'MEDIUM',
+                isClassroomEmergency: false,
                 location: '',
-                phone: '0912.345.678',
+                phone: user?.phone || '0912.345.678',
               });
               setAttachments([]);
             }}
@@ -645,8 +675,15 @@ export default function CustomerCreateTicketPage() {
               Kéo thả hình ảnh chụp lỗi vào đây hoặc{' '}
               <span className="text-primary-600 font-bold underline">chọn từ máy tính</span>
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">Hỗ trợ JPG, PNG, GIF, WebP, PDF, DOCX dung lượng tối đa 15MB/file</p>
+            <p className="text-[11px] text-slate-400 mt-1">Hỗ trợ JPG, PNG, GIF, WebP, PDF, DOCX, XLSX tối đa 5 tệp, 10MB/file</p>
           </div>
+
+          {fileError && (
+            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>{fileError}</span>
+            </div>
+          )}
 
           {/* Uploaded Files & Image Previews List */}
           {attachments.length > 0 && (

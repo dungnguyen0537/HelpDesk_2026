@@ -31,4 +31,6 @@ public class RegisterRequest {
     private String fullName;
 
     private String phoneNumber;
+
+    private Long departmentId;
 }

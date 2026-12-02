@@ -21,6 +21,9 @@ export default function LoginPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [showDemoAccounts, setShowDemoAccounts] = useState(false);
+  const [showForgotModal, setShowForgotModal] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotSent, setForgotSent] = useState(false);
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -47,9 +50,21 @@ export default function LoginPage() {
         // Backend chưa sẵn sàng, dùng hệ thống xác thực nội bộ userStore
       }
 
-      if (response && response.token) {
-        login(response.user, response.token);
-        if (response.user?.role === 'CUSTOMER') {
+      const apiData = response?.data || response;
+      const apiToken = apiData?.accessToken || apiData?.token;
+
+      if (apiToken) {
+        const apiUser = apiData.user || {
+          id: apiData.userId,
+          username: apiData.username,
+          email: apiData.email,
+          fullName: apiData.fullName,
+          role: apiData.role,
+          departmentId: apiData.departmentId,
+          department: apiData.departmentName,
+        };
+        login(apiUser, apiToken);
+        if (apiUser?.role === 'CUSTOMER') {
           navigate('/portal');
         } else {
           navigate('/dashboard');
@@ -140,9 +155,17 @@ export default function LoginPage() {
                 <span>Ghi nhớ đăng nhập</span>
               </label>
 
-              <a href="#forgot" className="text-xs font-medium text-primary-600 hover:text-primary-700 hover:underline">
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotEmail('');
+                  setForgotSent(false);
+                  setShowForgotModal(true);
+                }}
+                className="text-xs font-medium text-primary-600 hover:text-primary-700 hover:underline cursor-pointer"
+              >
                 Quên mật khẩu?
-              </a>
+              </button>
             </div>
 
             <Button
@@ -266,6 +289,61 @@ export default function LoginPage() {
           © 2026 HelpDesk Service Portal. Tiêu chuẩn SLA & ISO/IEC 20000.
         </p>
       </div>
+
+      {/* Modal Quên Mật Khẩu (FR01) */}
+      {showForgotModal && (
+        <div
+          onClick={() => setShowForgotModal(false)}
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+          >
+            <h3 className="text-base font-bold text-slate-900">Khôi Phục Mật Khẩu Nội Bộ</h3>
+            {forgotSent ? (
+              <div className="space-y-3 text-xs text-slate-600">
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-medium">
+                  Yêu cầu cấp lại mật khẩu cho <strong>{forgotEmail}</strong> đã được ghi nhận. Quản trị viên IT sẽ cấp lại mật khẩu mới hoặc liên hệ qua Hotline nội bộ <strong>8888</strong>.
+                </div>
+                <div className="flex justify-end">
+                  <Button type="button" variant="primary" size="sm" onClick={() => setShowForgotModal(false)}>
+                    Đóng
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (forgotEmail.trim()) setForgotSent(true);
+                }}
+                className="space-y-4"
+              >
+                <p className="text-xs text-slate-500">
+                  Nhập tên đăng nhập hoặc email công ty để gửi yêu cầu cấp lại mật khẩu tới bộ phận Quản trị IT.
+                </p>
+                <Input
+                  label="Tên đăng nhập hoặc Email"
+                  type="text"
+                  required
+                  placeholder="ví dụ: trang.nt@doanhnghiep.vn"
+                  value={forgotEmail}
+                  onChange={(e) => setForgotEmail(e.target.value)}
+                />
+                <div className="flex justify-end space-x-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => setShowForgotModal(false)}>
+                    Hủy
+                  </Button>
+                  <Button type="submit" variant="primary" size="sm">
+                    Gửi yêu cầu
+                  </Button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

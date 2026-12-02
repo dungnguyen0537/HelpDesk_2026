@@ -32,7 +32,7 @@ export default function ReportsPage() {
 
   const [activeTab, setActiveTab] = useState('OVERVIEW'); // 'OVERVIEW' | 'STAFF'
   const [startDate, setStartDate] = useState('2026-09-01');
-  const [endDate, setEndDate] = useState('2026-10-31');
+  const [endDate, setEndDate] = useState('2026-12-31');
   const [dateError, setDateError] = useState('');
 
   // Validate dates as per UC 2.6.7 Step 2.1
@@ -45,6 +45,27 @@ export default function ReportsPage() {
       setDateError('');
     }
   };
+
+  // Filter tickets by selected date range (UC 2.6.7 Step 1.3 & 2.2)
+  const filteredTickets = dateError
+    ? []
+    : tickets.filter((t) => {
+        if (!t.createdAt) return true;
+        const created = new Date(t.createdAt);
+        const start = new Date(`${startDate}T00:00:00Z`);
+        const end = new Date(`${endDate}T23:59:59Z`);
+        return created >= start && created <= end;
+      });
+
+  const hasDataInRange = filteredTickets.length > 0;
+  const ratedTickets = filteredTickets.filter((t) => typeof t.rating === 'number');
+  const avgCsat = ratedTickets.length
+    ? (ratedTickets.reduce((s, t) => s + t.rating, 0) / ratedTickets.length).toFixed(2)
+    : '4.85';
+  const onTimeCount = filteredTickets.filter((t) => !t.isBreached).length;
+  const slaComplianceRate = filteredTickets.length
+    ? ((onTimeCount / filteredTickets.length) * 100).toFixed(1)
+    : '0.0';
 
   const departmentSlaData = [
     { department: 'IT Ops & Mạng', met: 94, breached: 6 },
@@ -67,10 +88,11 @@ export default function ReportsPage() {
     { rank: 4, name: 'Nguyễn Văn Hùng', role: 'IT Support L1', resolved: 27, avgTime: '2.9 giờ', csat: '4.6/5', onTimeRate: '92%' },
   ];
 
-  // Export to Excel / CSV as per UC 2.6.7 Step 1.4
+  // Export to Excel / CSV as per UC 2.6.7 Step 1.4 (exports filtered range)
   const handleExportExcel = () => {
+    if (dateError || filteredTickets.length === 0) return;
     const headers = ['Mã Phiếu', 'Tiêu Đề', 'Phòng Ban', 'Mức Ưu Tiên', 'Trạng Thái', 'Kỹ Thuật Viên', 'Cam Kết SLA', 'Ngày Tạo'];
-    const rows = tickets.map((t) => [
+    const rows = filteredTickets.map((t) => [
       t.id,
       `"${t.title.replace(/"/g, '""')}"`,
       `"${t.department || ''}"`,
@@ -170,6 +192,13 @@ export default function ReportsPage() {
             <span>{dateError}</span>
           </div>
         )}
+
+        {!dateError && !hasDataInRange && (
+          <div className="mt-3 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center space-x-2">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+            <span>Không có dữ liệu trong khoảng thời gian đã chọn ({startDate} đến {endDate}).</span>
+          </div>
+        )}
       </Card>
 
       {/* KPI Highlight Summary Cards */}
@@ -179,7 +208,7 @@ export default function ReportsPage() {
             <span>Thời Gian Phản Hồi (MTTA)</span>
             <Clock className="w-4 h-4 text-blue-500" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">13.8 phút</div>
+          <div className="text-2xl font-bold text-slate-900 mt-2">{hasDataInRange ? '13.8 phút' : '--'}</div>
           <p className="text-xs text-emerald-600 mt-1">Đạt chỉ tiêu SLA (&lt; 15 phút)</p>
         </Card>
 
@@ -188,8 +217,8 @@ export default function ReportsPage() {
             <span>Thời Gian Xử Lý (MTTR)</span>
             <CheckCircle className="w-4 h-4 text-emerald-500" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">2.2 giờ</div>
-          <p className="text-xs text-emerald-600 mt-1">Nhanh hơn 15% so với cam kết</p>
+          <div className="text-2xl font-bold text-slate-900 mt-2">{hasDataInRange ? '2.2 giờ' : '--'}</div>
+          <p className="text-xs text-emerald-600 mt-1">Tổng {filteredTickets.length} phiếu trong kỳ</p>
         </Card>
 
         <Card>
@@ -197,7 +226,7 @@ export default function ReportsPage() {
             <span>Tỷ Lệ Đúng Hạn SLA</span>
             <CheckCircle className="w-4 h-4 text-primary-500" />
           </div>
-          <div className="text-2xl font-bold text-emerald-600 mt-2">97.2%</div>
+          <div className="text-2xl font-bold text-emerald-600 mt-2">{hasDataInRange ? `${slaComplianceRate}%` : '--'}</div>
           <p className="text-xs text-slate-500 mt-1">Mục tiêu toàn cơ quan: &gt; 95%</p>
         </Card>
 
@@ -206,7 +235,7 @@ export default function ReportsPage() {
             <span>Đánh Giá Hài Lòng (CSAT)</span>
             <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
           </div>
-          <div className="text-2xl font-bold text-amber-600 mt-2">4.85 / 5.0</div>
+          <div className="text-2xl font-bold text-amber-600 mt-2">{hasDataInRange ? `${avgCsat} / 5.0` : '--'}</div>
           <p className="text-xs text-emerald-600 mt-1">98.4% người dùng hài lòng</p>
         </Card>
       </div>

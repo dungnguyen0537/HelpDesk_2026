@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
   Search,
@@ -33,8 +33,17 @@ export default function CustomerFAQPage() {
     votedArticles,
   } = useKnowledgeStore();
 
+  const [searchParams] = useSearchParams();
+  const initialQuery = searchParams.get('q') || '';
   const [activeTab, setActiveTab] = useState('KB'); // 'KB' | 'FAQ'
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(initialQuery);
+
+  useEffect(() => {
+    const q = searchParams.get('q');
+    if (q !== null) {
+      setSearchTerm(q);
+    }
+  }, [searchParams]);
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [expandedId, setExpandedId] = useState(1);
   const [helpfulFaqVotes, setHelpfulFaqVotes] = useState({});

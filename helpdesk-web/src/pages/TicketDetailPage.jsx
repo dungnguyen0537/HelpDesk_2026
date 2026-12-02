@@ -35,6 +35,7 @@ export default function TicketDetailPage() {
   const {
     tickets,
     updateTicketStatus,
+    updateTicketPriority,
     assignTicket,
     addComment,
     resolveTicket,
@@ -78,11 +79,36 @@ export default function TicketDetailPage() {
   // Find ticket from store by ID
   const ticket = tickets.find((t) => t.id === id);
 
-  if (!ticket) {
+  // Enforce ownership check for CUSTOMER role (UC 2.6.3 Step 2.3)
+  const isTicketOwner = (() => {
+    if (!ticket || !user) return false;
+    if (isStaff) return true;
+    const userEmail = (user.email || '').toLowerCase().trim();
+    const userName = (user.fullName || '').toLowerCase().trim();
+    const userUsername = (user.username || '').toLowerCase().trim();
+    const tEmail = (ticket.creatorEmail || '').toLowerCase().trim();
+    const tCreator = (ticket.creator || '').toLowerCase().trim();
+    const tRequester = (ticket.requester || '').toLowerCase().trim();
+    const tUsername = (ticket.creatorUsername || '').toLowerCase().trim();
+
+    if (userEmail && tEmail && tEmail === userEmail) return true;
+    if (userUsername && tUsername && tUsername === userUsername) return true;
+    if (userName && tCreator && tCreator.includes(userName)) return true;
+    if (userName && tRequester && tRequester.includes(userName)) return true;
+    return false;
+  })();
+
+  if (!ticket || !isTicketOwner) {
     return (
       <div className="max-w-2xl mx-auto py-16 text-center space-y-4">
-        <h2 className="text-xl font-bold text-slate-800">Không tìm thấy phiếu hỗ trợ</h2>
-        <p className="text-xs text-slate-500">Mã phiếu yêu cầu không tồn tại hoặc bạn không có quyền xem.</p>
+        <h2 className="text-xl font-bold text-slate-800">
+          {!ticket ? 'Không tìm thấy phiếu hỗ trợ' : 'Bạn không có quyền xem phiếu này'}
+        </h2>
+        <p className="text-xs text-slate-500">
+          {!ticket
+            ? 'Mã phiếu yêu cầu không tồn tại trong hệ thống.'
+            : 'Người dùng chỉ được phép xem và trao đổi trên các phiếu do chính mình tạo.'}
+        </p>
         <Button variant="primary" onClick={() => navigate(isStaff ? '/tickets' : '/portal/my-tickets')}>
           Quay lại danh sách phiếu
         </Button>
@@ -123,7 +149,9 @@ export default function TicketDetailPage() {
 
   const handleSendComment = (e) => {
     e.preventDefault();
-    if (!commentText.trim()) return;
+    const trimmed = commentText.trim();
+    if (!trimmed || trimmed.length > 1000) return;
+    if (ticket.status === 'CLOSED' || ticket.status === 'CANCELLED') return;
 
     const authorName = user ? `${user.fullName}` : 'Bạn (Quản Trị / Kỹ Thuật)';
     const authorRole = user?.role || 'AGENT';
@@ -131,8 +159,8 @@ export default function TicketDetailPage() {
     addComment(ticket.id, {
       author: authorName,
       role: authorRole,
-      content: commentText.trim(),
-      isInternal: activeCommentTab === 'INTERNAL',
+      content: trimmed,
+      isInternal: isStaff && activeCommentTab === 'INTERNAL',
     });
 
     setCommentText('');
@@ -227,7 +255,7 @@ export default function TicketDetailPage() {
                 </Button>
               ) : null}
 
-              {ticket.status === 'NEW' && (
+              {(ticket.status === 'NEW' || ticket.status === 'ASSIGNED') && (
                 <Button
                   variant="danger"
                   size="sm"
@@ -490,39 +518,48 @@ export default function TicketDetailPage() {
               )}
             </div>
 
-            {/* Reply Input Form */}
-            <form onSubmit={handleSendComment} className="p-4 border-t border-slate-200 bg-slate-50/50">
-              <textarea
-                rows={3}
-                placeholder={
-                  isStaff
-                    ? activeCommentTab === 'INTERNAL'
-                      ? 'Nhập ghi chú kỹ thuật bảo mật (chỉ nhân viên IT đọc được)...'
-                      : 'Gửi phản hồi cho khách hàng...'
-                    : 'Nhập nội dung phản hồi hoặc trả lời cho kỹ thuật viên...'
-                }
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                className="w-full p-3 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
-              />
-              <div className="flex items-center justify-between mt-2.5">
-                <span className="text-[11px] text-slate-400">
-                  {isStaff
-                    ? activeCommentTab === 'INTERNAL'
-                      ? 'Ghi chú nội bộ (Khách hàng không nhìn thấy nội dung này)'
-                      : 'Tin nhắn công khai gửi đến khách hàng'
-                    : 'Tin nhắn này sẽ được gửi trực tiếp đến kỹ thuật viên phụ trách'}
-                </span>
-                <Button
-                  type="submit"
-                  size="sm"
-                  variant={isStaff && activeCommentTab === 'INTERNAL' ? 'secondary' : 'primary'}
-                >
-                  <Send className="w-3.5 h-3.5 mr-1" />
-                  Gửi phản hồi
-                </Button>
+            {/* Reply Input Form (Hidden when ticket is CLOSED or CANCELLED per UC 2.6.4 Step 2.3) */}
+            {ticket.status === 'CLOSED' || ticket.status === 'CANCELLED' ? (
+              <div className="p-4 border-t border-slate-200 bg-slate-50 text-center text-xs text-slate-500">
+                Phiếu đã {ticket.status === 'CLOSED' ? 'đóng hoàn tất' : 'bị hủy'} — không thể gửi thêm trao đổi mới.
               </div>
-            </form>
+            ) : (
+              <form onSubmit={handleSendComment} className="p-4 border-t border-slate-200 bg-slate-50/50">
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  placeholder={
+                    isStaff
+                      ? activeCommentTab === 'INTERNAL'
+                        ? 'Nhập ghi chú kỹ thuật bảo mật (chỉ nhân viên IT đọc được)...'
+                        : 'Gửi phản hồi cho khách hàng...'
+                      : 'Nhập nội dung phản hồi hoặc trả lời cho kỹ thuật viên...'
+                  }
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                  className="w-full p-3 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
+                />
+                <div className="flex items-center justify-between mt-2.5">
+                  <span className="text-[11px] text-slate-400">
+                    {isStaff
+                      ? activeCommentTab === 'INTERNAL'
+                        ? 'Ghi chú nội bộ (Khách hàng không nhìn thấy nội dung này)'
+                        : 'Tin nhắn công khai gửi đến khách hàng'
+                      : 'Tin nhắn này sẽ được gửi trực tiếp đến kỹ thuật viên phụ trách'}{' '}
+                    ({commentText.length}/1000)
+                  </span>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant={isStaff && activeCommentTab === 'INTERNAL' ? 'secondary' : 'primary'}
+                    disabled={!commentText.trim()}
+                  >
+                    <Send className="w-3.5 h-3.5 mr-1" />
+                    Gửi phản hồi
+                  </Button>
+                </div>
+              </form>
+            )}
           </Card>
         </div>
 
@@ -545,6 +582,7 @@ export default function TicketDetailPage() {
                     <option value="WAITING_USER">Chờ khách (WAITING_USER)</option>
                     <option value="RESOLVED">Đã giải quyết (RESOLVED)</option>
                     <option value="CLOSED">Đóng phiếu (CLOSED)</option>
+                    <option value="CANCELLED">Đã hủy (CANCELLED)</option>
                   </select>
                 ) : (
                   <div className="mt-1">
@@ -556,6 +594,22 @@ export default function TicketDetailPage() {
                   </div>
                 )}
               </div>
+
+              {isStaff && (
+                <div>
+                  <label className="text-slate-500 block mb-1">Mức độ ưu tiên (SLA):</label>
+                  <select
+                    value={ticket.priority || 'MEDIUM'}
+                    onChange={(e) => updateTicketPriority(ticket.id, e.target.value)}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                  >
+                    <option value="LOW">Thấp (P4 - LOW)</option>
+                    <option value="MEDIUM">Trung bình (P3 - MEDIUM)</option>
+                    <option value="HIGH">Cao (P2 - HIGH)</option>
+                    <option value="URGENT">Khẩn cấp (P1 - URGENT)</option>
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="text-slate-500 block mb-1">Kỹ thuật viên phụ trách:</label>

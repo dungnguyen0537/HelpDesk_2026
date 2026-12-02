@@ -1,52 +1,75 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search,
-  Filter,
   Plus,
-  ArrowUpDown,
   Download,
-  AlertCircle,
   Clock,
   UserCheck,
 } from 'lucide-react';
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
-import Badge from '../components/common/Badge';
 import { TICKET_STATUS, TICKET_PRIORITY } from '../utils/constants';
 import { useTicketStore } from '../store/ticketStore';
+import { useAuthStore } from '../store/authStore';
+
+const PAGE_SIZE = 10;
 
 export default function TicketListPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const tickets = useTicketStore((state) => state.tickets);
+  const { user } = useAuthStore();
 
-  const [activeTab, setActiveTab] = useState('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
+  const isAgent = user?.role === 'AGENT';
+
+  const [activeTab, setActiveTab] = useState(isAgent ? 'MY_ASSIGNED' : 'ALL');
+  const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
   const [selectedPriority, setSelectedPriority] = useState('ALL');
+  const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    const q = searchParams.get('q');
+    if (q !== null) {
+      setSearchQuery(q);
+      setActiveTab('ALL');
+      setCurrentPage(1);
+    }
+  }, [searchParams]);
+
+  const isAssignedToMe = (t) => {
+    if (!user?.fullName || !t.assignee) return false;
+    return t.assignee.toLowerCase().includes(user.fullName.toLowerCase().trim());
+  };
 
   // Dynamic tab counts
   const tabCounts = {
     ALL: tickets.length,
-    UNASSIGNED: tickets.filter((t) => !t.assignee).length,
+    MY_ASSIGNED: tickets.filter(isAssignedToMe).length,
+    UNASSIGNED: tickets.filter((t) => !t.assignee && t.status !== 'CANCELLED' && t.status !== 'CLOSED').length,
     BREACHED: tickets.filter((t) => t.isBreached).length,
     RESOLVED: tickets.filter((t) => t.status === 'RESOLVED' || t.status === 'CLOSED').length,
   };
 
   // Filtering
   const filteredTickets = tickets.filter((t) => {
+    const q = searchQuery.toLowerCase().trim();
     const matchSearch =
-      t.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (t.creator && t.creator.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (t.department && t.department.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (t.assignee && t.assignee.toLowerCase().includes(searchQuery.toLowerCase()));
+      !q ||
+      t.id.toLowerCase().includes(q) ||
+      t.title.toLowerCase().includes(q) ||
+      (t.creator && t.creator.toLowerCase().includes(q)) ||
+      (t.department && t.department.toLowerCase().includes(q)) ||
+      (t.assignee && t.assignee.toLowerCase().includes(q));
 
     const matchTab =
       activeTab === 'ALL'
         ? true
+        : activeTab === 'MY_ASSIGNED'
+        ? isAssignedToMe(t)
         : activeTab === 'UNASSIGNED'
-        ? !t.assignee
+        ? !t.assignee && t.status !== 'CANCELLED' && t.status !== 'CLOSED'
         : activeTab === 'BREACHED'
         ? t.isBreached
         : activeTab === 'RESOLVED'
@@ -59,6 +82,42 @@ export default function TicketListPage() {
     return matchSearch && matchTab && matchStatus && matchPriority;
   });
 
+  // Pagination
+  const totalPages = Math.max(1, Math.ceil(filteredTickets.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIdx = (safePage - 1) * PAGE_SIZE;
+  const paginatedTickets = filteredTickets.slice(startIdx, startIdx + PAGE_SIZE);
+
+  // Export filtered tickets to CSV/Excel
+  const handleExportCsv = () => {
+    const headers = ['Mã Phiếu', 'Tiêu Đề', 'Phòng Ban', 'Người Tạo', 'Độ Ưu Tiên', 'Trạng Thái', 'Kỹ Thuật Viên', 'Cam Kết SLA'];
+    const rows = filteredTickets.map((t) => [
+      t.id,
+      `"${(t.title || '').replace(/"/g, '""')}"`,
+      `"${t.department || ''}"`,
+      `"${t.creator || ''}"`,
+      t.priority,
+      t.status,
+      `"${t.assignee || 'Chưa phân công'}"`,
+      `"${t.slaResolution || ''}"`,
+    ]);
+    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const link = document.createElement('a');
+    link.setAttribute('href', encodeURI(csvContent));
+    link.setAttribute('download', `DanhSachPhieu_HelpDesk_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const tabs = [
+    ...(isAgent ? [{ key: 'MY_ASSIGNED', label: 'Phiếu được giao', count: tabCounts.MY_ASSIGNED }] : []),
+    { key: 'ALL', label: 'Tất cả phiếu', count: tabCounts.ALL },
+    { key: 'UNASSIGNED', label: 'Chưa phân công', count: tabCounts.UNASSIGNED },
+    { key: 'BREACHED', label: 'Vi phạm SLA', count: tabCounts.BREACHED },
+    { key: 'RESOLVED', label: 'Đã giải quyết', count: tabCounts.RESOLVED },
+  ];
+
   return (
     <div className="space-y-6">
       {/* Top Header */}
@@ -70,7 +129,7 @@ export default function TicketListPage() {
           </p>
         </div>
         <div className="flex items-center space-x-3">
-          <Button variant="outline" size="md" icon={Download}>
+          <Button variant="outline" size="md" icon={Download} onClick={handleExportCsv}>
             Xuất dữ liệu
           </Button>
           <Button
@@ -85,16 +144,14 @@ export default function TicketListPage() {
       </div>
 
       {/* Tabs Filter */}
-      <div className="flex space-x-1 border-b border-slate-200">
-        {[
-          { key: 'ALL', label: 'Tất cả phiếu', count: tabCounts.ALL },
-          { key: 'UNASSIGNED', label: 'Chưa phân công', count: tabCounts.UNASSIGNED },
-          { key: 'BREACHED', label: 'Vi phạm SLA', count: tabCounts.BREACHED },
-          { key: 'RESOLVED', label: 'Đã giải quyết', count: tabCounts.RESOLVED },
-        ].map((tab) => (
+      <div className="flex flex-wrap gap-1 border-b border-slate-200">
+        {tabs.map((tab) => (
           <button
             key={tab.key}
-            onClick={() => setActiveTab(tab.key)}
+            onClick={() => {
+              setActiveTab(tab.key);
+              setCurrentPage(1);
+            }}
             className={`pb-3 px-4 text-xs font-semibold flex items-center space-x-2 border-b-2 transition-all cursor-pointer ${
               activeTab === tab.key
                 ? 'border-primary-600 text-primary-600'
@@ -124,27 +181,38 @@ export default function TicketListPage() {
               type="text"
               placeholder="Tìm theo mã, tiêu đề, người tạo..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setCurrentPage(1);
+              }}
               className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500"
             />
           </div>
 
           <select
             value={selectedStatus}
-            onChange={(e) => setSelectedStatus(e.target.value)}
+            onChange={(e) => {
+              setSelectedStatus(e.target.value);
+              setCurrentPage(1);
+            }}
             className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
           >
             <option value="ALL">Tất cả trạng thái</option>
             <option value="NEW">Mới tạo (NEW)</option>
             <option value="ASSIGNED">Đã phân công (ASSIGNED)</option>
             <option value="IN_PROGRESS">Đang xử lý (IN_PROGRESS)</option>
+            <option value="WAITING_USER">Chờ người dùng (WAITING_USER)</option>
             <option value="RESOLVED">Đã giải quyết (RESOLVED)</option>
             <option value="CLOSED">Đã đóng (CLOSED)</option>
+            <option value="CANCELLED">Đã hủy (CANCELLED)</option>
           </select>
 
           <select
             value={selectedPriority}
-            onChange={(e) => setSelectedPriority(e.target.value)}
+            onChange={(e) => {
+              setSelectedPriority(e.target.value);
+              setCurrentPage(1);
+            }}
             className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
           >
             <option value="ALL">Tất cả mức ưu tiên</option>
@@ -162,6 +230,7 @@ export default function TicketListPage() {
               setSelectedStatus('ALL');
               setSelectedPriority('ALL');
               setActiveTab('ALL');
+              setCurrentPage(1);
             }}
           >
             Đặt lại bộ lọc
@@ -175,9 +244,6 @@ export default function TicketListPage() {
           <table className="w-full text-left text-xs text-slate-600">
             <thead className="bg-slate-50 text-slate-500 font-semibold uppercase text-[10px] border-b border-slate-200">
               <tr>
-                <th className="py-3 px-4 w-10">
-                  <input type="checkbox" className="rounded border-slate-300 text-primary-600" />
-                </th>
                 <th className="py-3 px-4">Mã Phiếu & Tiêu Đề</th>
                 <th className="py-3 px-4">Phòng Ban / Người Tạo</th>
                 <th className="py-3 px-4">Độ Ưu Tiên</th>
@@ -188,85 +254,119 @@ export default function TicketListPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredTickets.map((ticket) => {
-                const statusInfo = TICKET_STATUS[ticket.status] || { label: ticket.status, color: 'bg-slate-100' };
-                const priorityInfo = TICKET_PRIORITY[ticket.priority] || { label: ticket.priority, color: 'text-slate-600' };
+              {paginatedTickets.length > 0 ? (
+                paginatedTickets.map((ticket) => {
+                  const statusInfo = TICKET_STATUS[ticket.status] || { label: ticket.status, color: 'bg-slate-100' };
+                  const priorityInfo = TICKET_PRIORITY[ticket.priority] || { label: ticket.priority, color: 'text-slate-600' };
 
-                return (
-                  <tr
-                    key={ticket.id}
-                    className="hover:bg-slate-50 transition-colors cursor-pointer"
-                    onClick={() => navigate(`/tickets/${ticket.id}`)}
-                  >
-                    <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
-                      <input type="checkbox" className="rounded border-slate-300 text-primary-600" />
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className="font-bold text-primary-600 block">{ticket.id}</span>
-                      <span className="font-medium text-slate-900 block max-w-sm truncate mt-0.5">
-                        {ticket.title}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className="text-slate-700 block font-medium">{ticket.department}</span>
-                      <span className="text-[11px] text-slate-400 block">{ticket.creator}</span>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${priorityInfo.color}`}>
-                        {priorityInfo.label}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold border ${statusInfo.color}`}>
-                        {statusInfo.label}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      {ticket.assignee ? (
-                        <div className="flex items-center space-x-1.5 text-slate-800">
-                          <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
-                          <span>{ticket.assignee}</span>
-                        </div>
-                      ) : (
-                        <span className="text-slate-400 italic">Chưa phân công</span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <div className="flex items-center space-x-1">
-                        <Clock className={`w-3.5 h-3.5 ${ticket.isBreached ? 'text-rose-500' : 'text-slate-400'}`} />
-                        <span className={`font-semibold ${ticket.isBreached ? 'text-rose-600' : 'text-slate-700'}`}>
-                          {ticket.slaResolution}
+                  return (
+                    <tr
+                      key={ticket.id}
+                      className="hover:bg-slate-50 transition-colors cursor-pointer"
+                      onClick={() => navigate(`/tickets/${ticket.id}`)}
+                    >
+                      <td className="py-3.5 px-4">
+                        <span className="font-bold text-primary-600 block">{ticket.id}</span>
+                        <span className="font-medium text-slate-900 block max-w-sm truncate mt-0.5">
+                          {ticket.title}
                         </span>
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 text-right">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          navigate(`/tickets/${ticket.id}`);
-                        }}
-                      >
-                        Mở phiếu
-                      </Button>
-                    </td>
-                  </tr>
-                );
-              })}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className="text-slate-700 block font-medium">{ticket.department}</span>
+                        <span className="text-[11px] text-slate-400 block">{ticket.creator}</span>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${priorityInfo.color}`}>
+                          {priorityInfo.label}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold border ${statusInfo.color}`}>
+                          {statusInfo.label}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        {ticket.assignee ? (
+                          <div className="flex items-center space-x-1.5 text-slate-800">
+                            <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
+                            <span>{ticket.assignee}</span>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 italic">Chưa phân công</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center space-x-1">
+                          <Clock className={`w-3.5 h-3.5 ${ticket.isBreached ? 'text-rose-500' : 'text-slate-400'}`} />
+                          <span className={`font-semibold ${ticket.isBreached ? 'text-rose-600' : 'text-slate-700'}`}>
+                            {ticket.slaResolution}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/tickets/${ticket.id}`);
+                          }}
+                        >
+                          Mở phiếu
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })
+              ) : (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-slate-400 text-xs">
+                    Không tìm thấy phiếu phù hợp với điều kiện lọc.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
 
         {/* Pagination Footer */}
         <div className="p-4 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
-          <span>Hiển thị 1 - {filteredTickets.length} trong tổng số {tickets.length} phiếu</span>
+          <span>
+            {filteredTickets.length === 0
+              ? 'Hiển thị 0 phiếu'
+              : `Hiển thị ${startIdx + 1} - ${Math.min(startIdx + PAGE_SIZE, filteredTickets.length)} trong tổng số ${filteredTickets.length} phiếu`}
+          </span>
           <div className="flex items-center space-x-1">
-            <button className="px-3 py-1 border border-slate-200 rounded hover:bg-slate-50">Trước</button>
-            <button className="px-3 py-1 bg-primary-600 text-white rounded font-medium">1</button>
-            <button className="px-3 py-1 border border-slate-200 rounded hover:bg-slate-50">2</button>
-            <button className="px-3 py-1 border border-slate-200 rounded hover:bg-slate-50">3</button>
-            <button className="px-3 py-1 border border-slate-200 rounded hover:bg-slate-50">Sau</button>
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              className="px-3 py-1 border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+            >
+              Trước
+            </button>
+            {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+              <button
+                key={pageNum}
+                type="button"
+                onClick={() => setCurrentPage(pageNum)}
+                className={`px-3 py-1 rounded font-medium cursor-pointer ${
+                  pageNum === safePage
+                    ? 'bg-primary-600 text-white'
+                    : 'border border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {pageNum}
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              className="px-3 py-1 border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+            >
+              Sau
+            </button>
           </div>
         </div>
       </Card>

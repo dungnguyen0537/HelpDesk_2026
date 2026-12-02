@@ -20,12 +20,14 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { useTicketStore } from '../../store/ticketStore';
+import { useKnowledgeStore } from '../../store/knowledgeStore';
 
 export default function CustomerPortalPage() {
   const { user } = useAuthStore();
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
   const allTickets = useTicketStore((state) => state.tickets);
+  const kbArticles = useKnowledgeStore((state) => state.articles);
 
   // Service Catalog Categories
   const categories = [
@@ -86,24 +88,25 @@ export default function CustomerPortalPage() {
   };
 
   // User's Active Tickets (from global store) - ONLY tickets created by this specific user
-  const myTickets = (allTickets || [])
-    .filter((t) => {
-      if (!user) return false;
-      const userEmail = (user.email || '').toLowerCase().trim();
-      const userName = (user.fullName || '').toLowerCase().trim();
-      const userUsername = (user.username || '').toLowerCase().trim();
+  const allMyTickets = (allTickets || []).filter((t) => {
+    if (!user) return false;
+    const userEmail = (user.email || '').toLowerCase().trim();
+    const userName = (user.fullName || '').toLowerCase().trim();
+    const userUsername = (user.username || '').toLowerCase().trim();
 
-      const tEmail = (t.creatorEmail || '').toLowerCase().trim();
-      const tCreator = (t.creator || '').toLowerCase().trim();
-      const tRequester = (t.requester || '').toLowerCase().trim();
-      const tUsername = (t.creatorUsername || '').toLowerCase().trim();
+    const tEmail = (t.creatorEmail || '').toLowerCase().trim();
+    const tCreator = (t.creator || '').toLowerCase().trim();
+    const tRequester = (t.requester || '').toLowerCase().trim();
+    const tUsername = (t.creatorUsername || '').toLowerCase().trim();
 
-      if (userEmail && tEmail && tEmail === userEmail) return true;
-      if (userUsername && tUsername && tUsername === userUsername) return true;
-      if (userName && tCreator && tCreator.includes(userName)) return true;
-      if (userName && tRequester && tRequester.includes(userName)) return true;
-      return false;
-    })
+    if (userEmail && tEmail && tEmail === userEmail) return true;
+    if (userUsername && tUsername && tUsername === userUsername) return true;
+    if (userName && tCreator && tCreator.includes(userName)) return true;
+    if (userName && tRequester && tRequester.includes(userName)) return true;
+    return false;
+  });
+
+  const myTickets = allMyTickets
     .slice(0, 5)
     .map((t) => {
       const meta = getStatusMeta(t.status);
@@ -120,13 +123,12 @@ export default function CustomerPortalPage() {
       };
     });
 
-  // Quick Help articles
-  const quickFaqs = [
-    { title: 'Cách khắc phục sự cố máy in không nhận lệnh in trong mạng LAN', views: 342, tag: 'Phần cứng' },
-    { title: 'Hướng dẫn cài đặt và đăng nhập VPN FortiClient để làm việc từ xa', views: 890, tag: 'Mạng' },
-    { title: 'Quy trình xin cấp quyền tài khoản phần mềm kế toán ERP Misa', views: 215, tag: 'Tài khoản' },
-    { title: 'Cách đồng bộ lại hòm thư Outlook khi không nhận được email mới', views: 460, tag: 'Phần mềm' },
-  ];
+  // Quick Help articles synced from knowledgeStore
+  const quickFaqs = (kbArticles || []).slice(0, 4).map((art) => ({
+    title: art.title,
+    views: art.views,
+    tag: art.categoryName,
+  }));
 
   const handleSearch = (e) => {
     e.preventDefault();
@@ -249,7 +251,7 @@ export default function CustomerPortalPage() {
               to="/portal/my-tickets"
               className="text-xs font-semibold text-primary-600 hover:text-primary-700 hover:underline flex items-center space-x-1"
             >
-              <span>Xem tất cả ({myTickets.length})</span>
+              <span>Xem tất cả ({allMyTickets.length})</span>
               <ChevronRight className="w-4 h-4" />
             </Link>
           </div>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Outlet, Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import {
   Headphones,
@@ -12,14 +12,21 @@ import {
   ShieldCheck,
   User,
   LayoutDashboard,
+  Bell,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
+import { useAdminStore } from '../../store/adminStore';
+import { formatTimeAgo } from '../../utils/formatters';
 import ChatbotWidget from '../chat/ChatbotWidget';
 
 export default function CustomerLayout() {
   const { user, logout } = useAuthStore();
+  const { notifications, markNotificationAsRead, markAllNotificationsAsRead } = useAdminStore();
   const navigate = useNavigate();
   const location = useLocation();
+  const [notifOpen, setNotifOpen] = useState(false);
+
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   const handleLogout = () => {
     logout();
@@ -116,20 +123,86 @@ export default function CustomerLayout() {
               <span>Gửi Yêu Cầu Mới</span>
             </Link>
 
-            {/* User Profile dropdown */}
-            <div className="flex items-center space-x-2 pl-2 border-l border-slate-200">
-              <div className="text-right hidden sm:block">
-                <span className="block text-xs font-bold text-slate-800 leading-tight">
-                  {user?.fullName || 'Người Dùng'}
-                </span>
-                <span className="block text-[10px] text-emerald-600 font-medium leading-none mt-0.5">
-                  {user?.role === 'CUSTOMER' ? 'Khách Hàng' : user?.role}
-                </span>
-              </div>
+            {/* Notifications Bell (UC16) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifOpen(!notifOpen)}
+                className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors relative cursor-pointer"
+                title="Thông báo"
+              >
+                <Bell className="w-4 h-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-500 rounded-full animate-pulse" />
+                )}
+              </button>
 
-              <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-xs border border-slate-200">
-                {user?.fullName?.charAt(0) || 'U'}
-              </div>
+              {notifOpen && (
+                <div className="absolute right-0 mt-2 w-72 sm:w-80 bg-white rounded-xl shadow-lg border border-slate-200 py-2 z-40">
+                  <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Thông báo {unreadCount > 0 ? `(${unreadCount})` : ''}
+                    </span>
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={markAllNotificationsAsRead}
+                        className="text-[11px] text-primary-600 hover:underline font-medium"
+                      >
+                        Đã đọc tất cả
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-50">
+                    {notifications.length > 0 ? (
+                      notifications.map((n) => (
+                        <div
+                          key={n.id}
+                          onClick={() => {
+                            markNotificationAsRead(n.id);
+                            setNotifOpen(false);
+                            if (n.ticketId) navigate(`/portal/tickets/${n.ticketId}`);
+                          }}
+                          className={`px-4 py-2.5 hover:bg-slate-50 cursor-pointer ${
+                            !n.isRead ? 'bg-primary-50/40' : ''
+                          }`}
+                        >
+                          <p className="text-xs text-slate-800 font-medium">{n.title}</p>
+                          <span className="text-[10px] text-slate-400">
+                            {formatTimeAgo(n.createdAt) || 'Vừa xong'}
+                          </span>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="px-4 py-6 text-center text-xs text-slate-400">
+                        Không có thông báo mới.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* User Profile Link & Logout */}
+            <div className="flex items-center space-x-2 pl-2 border-l border-slate-200">
+              <Link
+                to="/portal/profile"
+                className="flex items-center space-x-2 hover:bg-slate-50 px-1.5 py-1 rounded-lg transition-colors"
+                title="Xem và cập nhật hồ sơ cá nhân (UC02)"
+              >
+                <div className="text-right hidden sm:block">
+                  <span className="block text-xs font-bold text-slate-800 leading-tight">
+                    {user?.fullName || 'Người Dùng'}
+                  </span>
+                  <span className="block text-[10px] text-emerald-600 font-medium leading-none mt-0.5">
+                    {user?.role === 'CUSTOMER' ? 'Khách Hàng' : user?.role}
+                  </span>
+                </div>
+
+                <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-xs border border-slate-200">
+                  {user?.fullName?.charAt(0) || 'U'}
+                </div>
+              </Link>
 
               <button
                 onClick={handleLogout}

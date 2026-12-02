@@ -19,6 +19,7 @@ import com.helpdesk.entity.User;
 import com.helpdesk.enums.TicketHistoryAction;
 import com.helpdesk.enums.TicketStatus;
 import com.helpdesk.enums.UserRole;
+import com.helpdesk.exception.BadRequestException;
 import com.helpdesk.exception.ForbiddenException;
 import com.helpdesk.exception.ResourceNotFoundException;
 import com.helpdesk.repository.AgentProfileRepository;
@@ -182,13 +183,21 @@ public class TicketServiceImpl implements TicketService {
         User currentUser = userRepository.findByUsername(currentUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
 
-        // Role check: Customers can only cancel their own ticket if still NEW or mark RESOLVED if satisfied
+        // Role check: Customers can only cancel their own ticket if NEW/ASSIGNED, or close/reopen if RESOLVED
         if (currentUser.getRole() == UserRole.CUSTOMER) {
             if (!ticket.getCreator().getId().equals(currentUser.getId())) {
                 throw new ForbiddenException("Bạn không có quyền cập nhật ticket này");
             }
-            if (request.getStatus() != TicketStatus.CANCELLED && request.getStatus() != TicketStatus.CLOSED) {
-                throw new ForbiddenException("Khách hàng chỉ có quyền hủy hoặc đóng ticket của mình");
+            if (request.getStatus() == TicketStatus.CANCELLED) {
+                if (ticket.getStatus() != TicketStatus.NEW && ticket.getStatus() != TicketStatus.ASSIGNED) {
+                    throw new BadRequestException("Chỉ có thể hủy phiếu khi chưa có kỹ thuật viên tiếp nhận xử lý");
+                }
+            } else if (request.getStatus() == TicketStatus.CLOSED || request.getStatus() == TicketStatus.IN_PROGRESS) {
+                if (ticket.getStatus() != TicketStatus.RESOLVED) {
+                    throw new BadRequestException("Chỉ có thể đóng hoặc mở lại phiếu khi phiếu đang ở trạng thái Đã giải quyết");
+                }
+            } else {
+                throw new ForbiddenException("Khách hàng chỉ có quyền hủy, xác nhận đóng hoặc mở lại phiếu của mình");
             }
         }
 
@@ -198,6 +207,9 @@ public class TicketServiceImpl implements TicketService {
         if (oldStatus != newStatus) {
             ticket.setStatus(newStatus);
             OffsetDateTime now = OffsetDateTime.now();
+
+            boolean wasTerminal = oldStatus == TicketStatus.RESOLVED || oldStatus == TicketStatus.CLOSED || oldStatus == TicketStatus.CANCELLED;
+            boolean isTerminal = newStatus == TicketStatus.RESOLVED || newStatus == TicketStatus.CLOSED || newStatus == TicketStatus.CANCELLED;
 
             if (newStatus == TicketStatus.RESOLVED && ticket.getResolvedAt() == null) {
                 ticket.setResolvedAt(now);
@@ -211,6 +223,15 @@ public class TicketServiceImpl implements TicketService {
                 if (ticket.getSlaResponseDeadline() != null && now.isAfter(ticket.getSlaResponseDeadline())) {
                     ticket.setSlaResponseBreached(true);
                 }
+            }
+
+            // Adjust agent active ticket workload when entering/leaving terminal statuses
+            if (ticket.getAssignee() != null && wasTerminal != isTerminal) {
+                agentProfileRepository.findByUserId(ticket.getAssignee().getId()).ifPresent(profile -> {
+                    int currentCount = profile.getCurrentTicketCount() != null ? profile.getCurrentTicketCount() : 0;
+                    profile.setCurrentTicketCount(isTerminal ? Math.max(0, currentCount - 1) : currentCount + 1);
+                    agentProfileRepository.save(profile);
+                });
             }
 
             // Save history
@@ -257,18 +278,32 @@ public class TicketServiceImpl implements TicketService {
                 .orElseThrow(() -> new ResourceNotFoundException("Kỹ thuật viên", "id", request.getAssigneeId()));
 
         User oldAssignee = ticket.getAssignee();
+        boolean isSameAssignee = oldAssignee != null && oldAssignee.getId().equals(assignee.getId());
         ticket.setAssignee(assignee);
 
         if (ticket.getStatus() == TicketStatus.NEW) {
             ticket.setStatus(TicketStatus.ASSIGNED);
         }
 
-        // Update agent profile current ticket count
-        Optional<AgentProfile> profileOpt = agentProfileRepository.findByUserId(assignee.getId());
-        profileOpt.ifPresent(profile -> {
-            profile.setCurrentTicketCount(profile.getCurrentTicketCount() + 1);
-            agentProfileRepository.save(profile);
-        });
+        // Update agent profile active ticket counts accurately on assignment/reassignment
+        boolean isTicketActive = ticket.getStatus() != TicketStatus.RESOLVED
+                && ticket.getStatus() != TicketStatus.CLOSED
+                && ticket.getStatus() != TicketStatus.CANCELLED;
+
+        if (!isSameAssignee && isTicketActive) {
+            if (oldAssignee != null) {
+                agentProfileRepository.findByUserId(oldAssignee.getId()).ifPresent(oldProfile -> {
+                    int count = oldProfile.getCurrentTicketCount() != null ? oldProfile.getCurrentTicketCount() : 0;
+                    oldProfile.setCurrentTicketCount(Math.max(0, count - 1));
+                    agentProfileRepository.save(oldProfile);
+                });
+            }
+            agentProfileRepository.findByUserId(assignee.getId()).ifPresent(profile -> {
+                int count = profile.getCurrentTicketCount() != null ? profile.getCurrentTicketCount() : 0;
+                profile.setCurrentTicketCount(count + 1);
+                agentProfileRepository.save(profile);
+            });
+        }
 
         // Record history
         TicketHistory history = TicketHistory.builder()
@@ -305,6 +340,10 @@ public class TicketServiceImpl implements TicketService {
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
 
         validateAccess(ticket, currentUser);
+
+        if (ticket.getStatus() == TicketStatus.CLOSED || ticket.getStatus() == TicketStatus.CANCELLED) {
+            throw new BadRequestException("Phiếu đã đóng hoặc đã hủy, không thể gửi thêm bình luận mới");
+        }
 
         boolean isInternal = Boolean.TRUE.equals(request.getIsInternal());
         if (currentUser.getRole() == UserRole.CUSTOMER) {

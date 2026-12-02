@@ -17,8 +17,18 @@ import {
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
 import Badge from '../components/common/Badge';
+import { useAdminStore } from '../store/adminStore';
 
 export default function AdminCategoriesPage() {
+  const {
+    categories,
+    departments: departmentsList,
+    addCategory,
+    updateCategory,
+    toggleCategoryStatus,
+    deleteCategory,
+  } = useAdminStore();
+
   const [searchTerm, setSearchTerm] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingCategory, setEditingCategory] = useState(null);
@@ -32,72 +42,6 @@ export default function AdminCategoriesPage() {
     }, 3500);
   };
 
-  const departmentsList = [
-    { id: 1, name: 'IT Operations & Hạ tầng Mạng' },
-    { id: 2, name: 'Phát triển Phần mềm & ERP' },
-    { id: 3, name: 'Hành chính & Nhân sự (HR)' },
-    { id: 4, name: 'Kế toán & Tài chính' },
-  ];
-
-  // Initial Categories matching Figure 3.3.15 & UC13
-  const [categories, setCategories] = useState([
-    {
-      id: 1,
-      code: 'CAT_NET',
-      name: 'Mạng LAN, Wi-Fi & VPN',
-      departmentId: 1,
-      departmentName: 'IT Operations & Hạ tầng Mạng',
-      defaultPriority: 'HIGH',
-      slaHours: '2 giờ',
-      description: 'Mất kết nối mạng dây, chập chờn wifi, lỗi chứng thư số VPN FortiClient.',
-      isActive: true,
-    },
-    {
-      id: 2,
-      code: 'CAT_HW',
-      name: 'Phần Cứng & Thiết Bị Văn Phòng',
-      departmentId: 1,
-      departmentName: 'IT Operations & Hạ tầng Mạng',
-      defaultPriority: 'MEDIUM',
-      slaHours: '4 giờ',
-      description: 'Máy tính bàn không lên nguồn, màn hình sọc, máy in kẹt giấy hoặc hết mực.',
-      isActive: true,
-    },
-    {
-      id: 3,
-      code: 'CAT_AUTH',
-      name: 'Tài Khoản & Reset Mật Khẩu',
-      departmentId: 1,
-      departmentName: 'IT Operations & Hạ tầng Mạng',
-      defaultPriority: 'URGENT',
-      slaHours: '1 giờ',
-      description: 'Khóa tài khoản Windows AD, quên mật khẩu email Outlook, cấp tài khoản cho nhân sự mới.',
-      isActive: true,
-    },
-    {
-      id: 4,
-      code: 'CAT_ERP',
-      name: 'Lỗi Phần Mềm ERP & Kế Toán',
-      departmentId: 2,
-      departmentName: 'Phát triển Phần mềm & ERP',
-      defaultPriority: 'HIGH',
-      slaHours: '3 giờ',
-      description: 'Lỗi xuất hóa đơn điện tử, sai số liệu báo cáo tài chính, phân quyền sai phân hệ.',
-      isActive: true,
-    },
-    {
-      id: 5,
-      code: 'CAT_ASSET',
-      name: 'Bàn Giao & Mượn Thiết Bị',
-      departmentId: 3,
-      departmentName: 'Hành chính & Nhân sự (HR)',
-      defaultPriority: 'LOW',
-      slaHours: '8 giờ',
-      description: 'Đăng ký mượn máy chiếu cuộc họp, cấp bàn ghế mới, đăng ký thẻ từ ra vào tòa nhà.',
-      isActive: true,
-    },
-  ]);
-
   const [addForm, setAddForm] = useState({
     code: '',
     name: '',
@@ -107,37 +51,16 @@ export default function AdminCategoriesPage() {
     description: '',
   });
 
-  const toggleCategoryStatus = (id) => {
-    setCategories(
-      categories.map((c) => {
-        if (c.id === id) {
-          const nextState = !c.isActive;
-          showToast(`Đã ${nextState ? 'kích hoạt' : 'khóa'} danh mục ${c.name}`);
-          return { ...c, isActive: nextState };
-        }
-        return c;
-      })
-    );
+  const handleToggleCategoryStatus = (cat) => {
+    toggleCategoryStatus(cat.id);
+    showToast(`Đã ${!cat.isActive ? 'kích hoạt' : 'khóa'} danh mục ${cat.name}`);
   };
 
   const handleCreateCategory = (e) => {
     e.preventDefault();
     if (!addForm.name.trim() || !addForm.code.trim()) return;
 
-    const deptObj = departmentsList.find((d) => d.id === parseInt(addForm.departmentId));
-    const newCat = {
-      id: Date.now(),
-      code: addForm.code.trim().toUpperCase(),
-      name: addForm.name.trim(),
-      departmentId: parseInt(addForm.departmentId),
-      departmentName: deptObj ? deptObj.name : 'IT Operations & Hạ tầng Mạng',
-      defaultPriority: addForm.defaultPriority,
-      slaHours: addForm.slaHours,
-      description: addForm.description.trim() || 'Chưa có mô tả chi tiết',
-      isActive: true,
-    };
-
-    setCategories([...categories, newCat]);
+    const newCat = addCategory(addForm);
     setAddForm({
       code: '',
       name: '',
@@ -154,25 +77,14 @@ export default function AdminCategoriesPage() {
     e.preventDefault();
     if (!editingCategory.name.trim() || !editingCategory.code.trim()) return;
 
-    const deptObj = departmentsList.find((d) => d.id === parseInt(editingCategory.departmentId));
-    setCategories(
-      categories.map((c) =>
-        c.id === editingCategory.id
-          ? {
-              ...editingCategory,
-              code: editingCategory.code.trim().toUpperCase(),
-              departmentName: deptObj ? deptObj.name : c.departmentName,
-            }
-          : c
-      )
-    );
+    updateCategory(editingCategory.id, editingCategory);
     showToast(`Đã cập nhật danh mục: ${editingCategory.name}`);
     setEditingCategory(null);
   };
 
   const handleDeleteCategory = () => {
     if (!deleteConfirmCat) return;
-    setCategories(categories.filter((c) => c.id !== deleteConfirmCat.id));
+    deleteCategory(deleteConfirmCat.id);
     showToast(`Đã xóa danh mục ${deleteConfirmCat.name}`, 'info');
     setDeleteConfirmCat(null);
   };
@@ -291,7 +203,7 @@ export default function AdminCategoriesPage() {
                       <input
                         type="checkbox"
                         checked={cat.isActive}
-                        onChange={() => toggleCategoryStatus(cat.id)}
+                        onChange={() => handleToggleCategoryStatus(cat)}
                         className="rounded border-slate-300 text-primary-600 focus:ring-primary-500 cursor-pointer"
                       />
                       <span
@@ -306,7 +218,7 @@ export default function AdminCategoriesPage() {
                   <td className="py-3.5 px-4 text-right">
                     <div className="flex items-center justify-end space-x-2">
                       <button
-                        onClick={() => toggleCategoryStatus(cat.id)}
+                        onClick={() => handleToggleCategoryStatus(cat)}
                         className="text-xs font-semibold text-slate-600 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 transition-colors"
                       >
                         {cat.isActive ? 'Khóa' : 'Mở khóa'}

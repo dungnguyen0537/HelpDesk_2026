@@ -11,16 +11,31 @@ import {
 } from 'lucide-react';
 import Breadcrumbs from './Breadcrumbs';
 import { useAuthStore } from '../../store/authStore';
+import { useAdminStore } from '../../store/adminStore';
+import { formatTimeAgo } from '../../utils/formatters';
 
 export default function Header({ onOpenMobileSidebar }) {
   const { user, logout } = useAuthStore();
+  const { notifications, markNotificationAsRead, markAllNotificationsAsRead } = useAdminStore();
   const navigate = useNavigate();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [notificationOpen, setNotificationOpen] = useState(false);
+  const [quickSearch, setQuickSearch] = useState('');
+
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   const handleLogout = () => {
     logout();
     navigate('/login');
+  };
+
+  const handleQuickSearchSubmit = (e) => {
+    e.preventDefault();
+    const q = quickSearch.trim();
+    if (q) {
+      navigate(`/tickets?q=${encodeURIComponent(q)}`);
+      setQuickSearch('');
+    }
   };
 
   const roleLabel = {
@@ -47,41 +62,82 @@ export default function Header({ onOpenMobileSidebar }) {
       {/* Right: Search, Notifications, Profile */}
       <div className="flex items-center space-x-3">
         {/* Quick Search */}
-        <div className="relative hidden md:block">
+        <form onSubmit={handleQuickSearchSubmit} className="relative hidden md:block">
           <input
             type="text"
-            placeholder="Tìm mã ticket, giải pháp..."
+            value={quickSearch}
+            onChange={(e) => setQuickSearch(e.target.value)}
+            placeholder="Tìm mã ticket, tiêu đề... (Enter)"
             className="w-64 pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 focus:bg-white transition-all text-slate-800 placeholder-slate-400"
           />
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-        </div>
+        </form>
 
         {/* Notifications */}
         <div className="relative">
           <button
-            onClick={() => setNotificationOpen(!notificationOpen)}
+            onClick={() => {
+              setNotificationOpen(!notificationOpen);
+              setDropdownOpen(false);
+            }}
             className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors relative cursor-pointer"
             aria-label="Thông báo"
           >
             <Bell className="w-4 h-4" />
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-500 rounded-full animate-pulse"></span>
+            {unreadCount > 0 && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-500 rounded-full animate-pulse"></span>
+            )}
           </button>
 
           {notificationOpen && (
             <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-lg border border-slate-200 py-2 z-30">
               <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-800">Thông báo mới</span>
-                <span className="text-[11px] text-primary-600 cursor-pointer hover:underline">Đã đọc tất cả</span>
+                <span className="text-xs font-semibold text-slate-800">
+                  Thông báo {unreadCount > 0 ? `(${unreadCount})` : ''}
+                </span>
+                {unreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={markAllNotificationsAsRead}
+                    className="text-[11px] text-primary-600 cursor-pointer hover:underline font-medium"
+                  >
+                    Đã đọc tất cả
+                  </button>
+                )}
               </div>
               <div className="max-h-64 overflow-y-auto divide-y divide-slate-50">
-                <div className="px-4 py-2.5 hover:bg-slate-50 cursor-pointer">
-                  <p className="text-xs text-slate-800 font-medium">Phiếu TIK-2026-0041 có bình luận mới</p>
-                  <span className="text-[10px] text-slate-400">10 phút trước</span>
-                </div>
-                <div className="px-4 py-2.5 hover:bg-slate-50 cursor-pointer">
-                  <p className="text-xs text-rose-600 font-medium">Cảnh báo: TIK-2026-0039 sắp vi phạm SLA</p>
-                  <span className="text-[10px] text-slate-400">25 phút trước</span>
-                </div>
+                {notifications.length > 0 ? (
+                  notifications.map((n) => (
+                    <div
+                      key={n.id}
+                      onClick={() => {
+                        markNotificationAsRead(n.id);
+                        setNotificationOpen(false);
+                        if (n.ticketId) {
+                          navigate(`/tickets/${n.ticketId}`);
+                        }
+                      }}
+                      className={`px-4 py-2.5 hover:bg-slate-50 cursor-pointer transition-colors ${
+                        !n.isRead ? 'bg-primary-50/40' : ''
+                      }`}
+                    >
+                      <p
+                        className={`text-xs font-medium ${
+                          n.type === 'sla_warning' ? 'text-rose-600' : 'text-slate-800'
+                        }`}
+                      >
+                        {n.title}
+                      </p>
+                      <span className="text-[10px] text-slate-400">
+                        {formatTimeAgo(n.createdAt) || 'Vừa xong'}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="px-4 py-6 text-center text-xs text-slate-400">
+                    Không có thông báo mới.
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -92,7 +148,10 @@ export default function Header({ onOpenMobileSidebar }) {
         {/* User Dropdown */}
         <div className="relative">
           <button
-            onClick={() => setDropdownOpen(!dropdownOpen)}
+            onClick={() => {
+              setDropdownOpen(!dropdownOpen);
+              setNotificationOpen(false);
+            }}
             className="flex items-center space-x-2.5 p-1 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer text-left"
           >
             <div className="w-8 h-8 rounded-full bg-primary-100 text-primary-700 flex items-center justify-center font-bold text-xs">

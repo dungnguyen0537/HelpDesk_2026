@@ -17,113 +17,20 @@ import {
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
 import Badge from '../components/common/Badge';
+import { useAdminStore } from '../store/adminStore';
 
 export default function AdminDepartmentsPage() {
+  const {
+    departments,
+    categories,
+    addDepartment,
+    toggleDepartmentStatus,
+    addCategory,
+    toggleCategoryStatus,
+  } = useAdminStore();
+
   const [activeTab, setActiveTab] = useState('DEPARTMENTS'); // 'DEPARTMENTS' or 'CATEGORIES'
   const [searchTerm, setSearchTerm] = useState('');
-
-  // Initial Departments
-  const [departments, setDepartments] = useState([
-    {
-      id: 1,
-      code: 'IT_OPS',
-      name: 'IT Operations & Hạ Tầng Mạng',
-      manager: 'Lê Văn Cường',
-      membersCount: 8,
-      categoriesCount: 6,
-      description: 'Chịu trách nhiệm máy chủ, hệ thống mạng LAN/Wifi, máy in và bảo trì máy trạm người dùng.',
-      isActive: true,
-    },
-    {
-      id: 2,
-      code: 'ERP_DEV',
-      name: 'Phát Triển Phần Mềm & ERP',
-      manager: 'Trần Thị Bích',
-      membersCount: 12,
-      categoriesCount: 5,
-      description: 'Phát triển và bảo trì phần mềm nội bộ, hệ thống kế toán MISA, ERP SAP và cơ sở dữ liệu.',
-      isActive: true,
-    },
-    {
-      id: 3,
-      code: 'ADMIN_HR',
-      name: 'Hành Chính & Nhân Sự (HR)',
-      manager: 'Phạm Thị Lan',
-      membersCount: 5,
-      categoriesCount: 4,
-      description: 'Tiếp nhận yêu cầu thẻ xe, trang thiết bị văn phòng phẩm, chế độ phúc lợi và tài sản hành chính.',
-      isActive: true,
-    },
-    {
-      id: 4,
-      code: 'FIN_ACC',
-      name: 'Kế Toán & Tài Chính',
-      manager: 'Đặng Tuấn Anh',
-      membersCount: 6,
-      categoriesCount: 3,
-      description: 'Thanh toán hóa đơn, đối soát chi phí, hoàn ứng và hồ sơ chứng từ công tác.',
-      isActive: true,
-    },
-  ]);
-
-  // Initial Categories
-  const [categories, setCategories] = useState([
-    {
-      id: 1,
-      code: 'CAT_NET',
-      name: 'Mạng LAN, Wi-Fi & VPN',
-      departmentId: 1,
-      departmentName: 'IT Operations & Hạ Tầng Mạng',
-      defaultPriority: 'HIGH',
-      slaHours: '2 giờ',
-      description: 'Mất kết nối mạng dây, chập chờn wifi, lỗi chứng thư số VPN FortiClient.',
-      isActive: true,
-    },
-    {
-      id: 2,
-      code: 'CAT_HW',
-      name: 'Phần Cứng & Thiết Bị Văn Phòng',
-      departmentId: 1,
-      departmentName: 'IT Operations & Hạ Tầng Mạng',
-      defaultPriority: 'MEDIUM',
-      slaHours: '4 giờ',
-      description: 'Máy tính bàn không lên nguồn, màn hình sọc, máy in kẹt giấy hoặc hết mực.',
-      isActive: true,
-    },
-    {
-      id: 3,
-      code: 'CAT_AUTH',
-      name: 'Tài Khoản & Reset Mật Khẩu',
-      departmentId: 1,
-      departmentName: 'IT Operations & Hạ Tầng Mạng',
-      defaultPriority: 'URGENT',
-      slaHours: '1 giờ',
-      description: 'Khóa tài khoản Windows AD, quên mật khẩu email Outlook, cấp tài khoản cho nhân sự mới.',
-      isActive: true,
-    },
-    {
-      id: 4,
-      code: 'CAT_ERP',
-      name: 'Lỗi Phần Mềm ERP & Kế Toán',
-      departmentId: 2,
-      departmentName: 'Phát Triển Phần Mềm & ERP',
-      defaultPriority: 'HIGH',
-      slaHours: '3 giờ',
-      description: 'Lỗi xuất hóa đơn điện tử, sai số liệu báo cáo tài chính, phân quyền sai phân hệ.',
-      isActive: true,
-    },
-    {
-      id: 5,
-      code: 'CAT_ASSET',
-      name: 'Bàn Giao & Mượn Thiết Bị',
-      departmentId: 3,
-      departmentName: 'Hành Chính & Nhân Sự (HR)',
-      defaultPriority: 'LOW',
-      slaHours: '8 giờ',
-      description: 'Đăng ký mượn máy chiếu cuộc họp, cấp bàn ghế mới, đăng ký thẻ từ ra vào tòa nhà.',
-      isActive: true,
-    },
-  ]);
 
   // Modal States
   const [showModal, setShowModal] = useState(false);
@@ -138,27 +45,17 @@ export default function AdminDepartmentsPage() {
   });
 
   const toggleDeptStatus = (id) => {
-    setDepartments(departments.map((d) => (d.id === id ? { ...d, isActive: !d.isActive } : d)));
+    toggleDepartmentStatus(id);
   };
 
   const toggleCatStatus = (id) => {
-    setCategories(categories.map((c) => (c.id === id ? { ...c, isActive: !c.isActive } : c)));
+    toggleCategoryStatus(id);
   };
 
   const handleAddDept = (e) => {
     e.preventDefault();
     if (!deptForm.name || !deptForm.code) return;
-    const newDept = {
-      id: Date.now(),
-      code: deptForm.code.toUpperCase(),
-      name: deptForm.name,
-      manager: deptForm.manager || 'Chưa phân công',
-      membersCount: 1,
-      categoriesCount: 0,
-      description: deptForm.description || 'Chưa có mô tả',
-      isActive: true,
-    };
-    setDepartments([newDept, ...departments]);
+    addDepartment(deptForm);
     setDeptForm({ code: '', name: '', manager: '', description: '' });
     setShowModal(false);
   };
@@ -166,19 +63,7 @@ export default function AdminDepartmentsPage() {
   const handleAddCat = (e) => {
     e.preventDefault();
     if (!catForm.name || !catForm.code) return;
-    const parentDept = departments.find((d) => d.id === parseInt(catForm.departmentId));
-    const newCat = {
-      id: Date.now(),
-      code: catForm.code.toUpperCase(),
-      name: catForm.name,
-      departmentId: parseInt(catForm.departmentId),
-      departmentName: parentDept ? parentDept.name : 'IT Operations',
-      defaultPriority: catForm.defaultPriority,
-      slaHours: catForm.slaHours,
-      description: catForm.description || 'Chưa có mô tả chi tiết',
-      isActive: true,
-    };
-    setCategories([newCat, ...categories]);
+    addCategory(catForm);
     setCatForm({ code: '', name: '', departmentId: '1', defaultPriority: 'MEDIUM', slaHours: '4 giờ', description: '' });
     setShowModal(false);
   };

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { useAdminStore } from './adminStore';
 
 // 8 Realistic Seed Tickets for HelpDesk Management System
 export const initialTickets = [
@@ -463,11 +464,21 @@ export const useTicketStore = create(
       // Create a new ticket
       createTicket: (ticketData) => {
         const { time, date, iso } = getCurrentTimestamp();
+        const priorityIdMap = {
+          '1': 'LOW',
+          '2': 'MEDIUM',
+          '3': 'HIGH',
+          '4': 'URGENT',
+        };
+        const explicitPriority =
+          ticketData.priority || (ticketData.priorityId ? priorityIdMap[String(ticketData.priorityId)] : null);
         const impact = ticketData.impact || 'PERSONAL';
-        const urgency = ticketData.urgency || ticketData.priority || 'MEDIUM';
+        const urgency = ticketData.urgency || explicitPriority || 'MEDIUM';
         const priority = ticketData.isClassroomEmergency
           ? 'URGENT' // Classroom Emergency elevated immediately to P1
-          : resolvePriority(ticketData.priority || ticketData.urgency, impact, urgency);
+          : explicitPriority
+          ? resolvePriority(explicitPriority)
+          : resolvePriority(null, impact, urgency);
         const sla = calculateSLA(priority);
 
         // Generate Ticket ID: HD-2026-XXXX
@@ -525,6 +536,12 @@ export const useTicketStore = create(
         set((state) => ({
           tickets: [newTicket, ...state.tickets],
         }));
+
+        useAdminStore.getState().addNotification({
+          ticketId: newTicket.id,
+          title: `Phiếu mới ${newTicket.id}: ${newTicket.title}`,
+          type: 'new_ticket',
+        });
 
         return newTicket;
       },
@@ -600,13 +617,34 @@ export const useTicketStore = create(
         }));
       },
 
-      // Assign technician
+      // Assign technician (supports unassigning cleanly when assigneeName is empty)
       assignTicket: (ticketId, assigneeName) => {
         const { time, date, iso } = getCurrentTimestamp();
+        const cleanAssignee = (assigneeName || '').trim();
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
             if (ticket.id !== ticketId) return ticket;
+
+            if (!cleanAssignee) {
+              return {
+                ...ticket,
+                assignee: null,
+                assignedTo: null,
+                status: ticket.status === 'ASSIGNED' ? 'NEW' : ticket.status,
+                updatedAt: iso,
+                history: [
+                  ...(ticket.history || []),
+                  {
+                    id: Date.now(),
+                    time,
+                    date,
+                    content: 'Hủy phân công kỹ thuật viên phụ trách',
+                    type: 'assign',
+                  },
+                ],
+              };
+            }
 
             const updatedHistory = [
               ...(ticket.history || []),
@@ -614,7 +652,7 @@ export const useTicketStore = create(
                 id: Date.now(),
                 time,
                 date,
-                content: `Phân công kỹ thuật viên phụ trách: ${assigneeName}`,
+                content: `Phân công kỹ thuật viên phụ trách: ${cleanAssignee}`,
                 type: 'assign',
               },
             ];
@@ -624,9 +662,55 @@ export const useTicketStore = create(
 
             return {
               ...ticket,
-              assignee: assigneeName,
-              assignedTo: assigneeName,
+              assignee: cleanAssignee,
+              assignedTo: cleanAssignee,
               status: nextStatus,
+              updatedAt: iso,
+              history: updatedHistory,
+            };
+          }),
+        }));
+
+        if (cleanAssignee) {
+          useAdminStore.getState().addNotification({
+            ticketId,
+            title: `Phiếu ${ticketId} đã được phân công cho ${cleanAssignee}`,
+            type: 'assigned',
+          });
+        }
+      },
+
+      // Update ticket priority & recalculate SLA (UC 2.6.5)
+      updateTicketPriority: (ticketId, newPriority) => {
+        const { time, date, iso } = getCurrentTimestamp();
+        const resolved = resolvePriority(newPriority);
+        const sla = calculateSLA(resolved);
+
+        set((state) => ({
+          tickets: state.tickets.map((ticket) => {
+            if (ticket.id !== ticketId) return ticket;
+            if (ticket.priority === resolved) return ticket;
+
+            const updatedHistory = [
+              ...(ticket.history || []),
+              {
+                id: Date.now(),
+                time,
+                date,
+                content: `Cập nhật mức độ ưu tiên từ ${ticket.priority} sang ${resolved} (${sla.priorityCode})`,
+                type: 'status',
+              },
+            ];
+
+            return {
+              ...ticket,
+              priority: resolved,
+              priorityCode: sla.priorityCode,
+              slaResolution: sla.slaResolution,
+              slaRemaining: sla.slaRemaining,
+              slaNotice: sla.slaNotice,
+              firstResponseSLA: sla.firstResponseSLA,
+              resolutionSLA: sla.resolutionSLA,
               updatedAt: iso,
               history: updatedHistory,
             };
@@ -679,6 +763,13 @@ export const useTicketStore = create(
             };
           }),
         }));
+        if (!comment.isInternal) {
+          useAdminStore.getState().addNotification({
+            ticketId,
+            title: `Phiếu ${ticketId} có phản hồi mới từ ${comment.author || 'Hệ thống'}`,
+            type: 'comment',
+          });
+        }
       },
 
       // Resolve ticket with mandatory cause and solution

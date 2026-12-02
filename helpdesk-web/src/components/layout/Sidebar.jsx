@@ -16,11 +16,16 @@ import {
   X,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
+import { useTicketStore } from '../../store/ticketStore';
 
 export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
   const [collapsed, setCollapsed] = useState(false);
   const { user } = useAuthStore();
+  const tickets = useTicketStore((state) => state.tickets);
   const role = user?.role || 'CUSTOMER';
+  const activeTicketCount = tickets.filter(
+    (t) => t.status !== 'RESOLVED' && t.status !== 'CLOSED' && t.status !== 'CANCELLED'
+  ).length;
 
   const navItems = [
     {
@@ -32,7 +37,7 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
     {
       title: 'YÊU CẦU & SỰ CỐ',
       items: [
-        { label: 'Danh sách phiếu', path: '/tickets', icon: Ticket, badge: 18 },
+        { label: 'Danh sách phiếu', path: '/tickets', icon: Ticket, badge: activeTicketCount || undefined },
         { label: 'Tạo phiếu mới', path: '/tickets/new', icon: PlusCircle },
         { label: 'Cơ sở tri thức', path: '/knowledge-base', icon: BookOpen },
       ],

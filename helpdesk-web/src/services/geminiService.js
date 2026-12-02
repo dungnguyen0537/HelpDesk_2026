@@ -10,8 +10,8 @@ const GEMINI_API_KEY =
     ? atob('QVEuQWI4Uk42SmJYLVhwM1UtZEdNWV9vZ0F2U3BJS1JETkxDY1h1a2RwaW9mdXZMT0w0dkE=')
     : '');
 
-const PRIMARY_MODEL = 'gemini-3.8-flash';
-const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const PRIMARY_MODEL = 'gemini-2.5-flash';
+const FALLBACK_MODEL = 'gemini-2.0-flash';
 
 // Kho kiến thức chuyên sâu và ranh giới nghiệp vụ (Knowledge Base & Guardrails)
 const SYSTEM_INSTRUCTION = `
@@ -66,38 +66,40 @@ Cuối câu trả lời, nếu sự cố phức tạp, luôn thông báo: "Nếu
  * Send chat prompt to Gemini API with failover support
  */
 export async function sendChatMessage(history = [], userMessage = "") {
-  // Format conversation history for Gemini API
-  const contents = [
-    {
-      role: "user",
-      parts: [{ text: SYSTEM_INSTRUCTION }],
-    },
-    {
-      role: "model",
-      parts: [
-        {
-          text: "Tôi đã hiểu rõ toàn bộ vai trò, kho dữ liệu và ranh giới kiến thức chuyên biệt cho Hệ thống HelpDesk Enterprise 2026. Tôi sẵn sàng hỗ trợ người dùng giải quyết mọi vấn đề kỹ thuật và quy trình hỗ trợ!",
-        },
-      ],
-    },
-  ];
-
-  // Append user & model past turns (last 6 messages max to save tokens and keep context fresh)
+  // Build valid alternating user/model turns (Gemini requires first content turn to be 'user' and alternating roles)
+  const contents = [];
   const recentHistory = history.slice(-6);
+
   recentHistory.forEach((msg) => {
+    const role = msg.sender === "user" ? "user" : "model";
+    // Skip leading model greeting turns and merge/skip consecutive same-role turns
+    if (contents.length === 0 && role !== "user") {
+      return;
+    }
+    if (contents.length > 0 && contents[contents.length - 1].role === role) {
+      contents[contents.length - 1].parts.push({ text: msg.text });
+      return;
+    }
     contents.push({
-      role: msg.sender === "user" ? "user" : "model",
+      role,
       parts: [{ text: msg.text }],
     });
   });
 
-  // Append current user message
-  contents.push({
-    role: "user",
-    parts: [{ text: userMessage }],
-  });
+  // Append current user message safely
+  if (contents.length > 0 && contents[contents.length - 1].role === "user") {
+    contents[contents.length - 1].parts.push({ text: userMessage });
+  } else {
+    contents.push({
+      role: "user",
+      parts: [{ text: userMessage }],
+    });
+  }
 
   const payload = {
+    system_instruction: {
+      parts: [{ text: SYSTEM_INSTRUCTION }],
+    },
     contents,
     generationConfig: {
       temperature: 0.3, // Low temperature for high factual accuracy and adherence to guidelines

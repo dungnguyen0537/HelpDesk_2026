@@ -50,8 +50,14 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 // Public endpoints
                 .requestMatchers(
-                    "/auth/**",
-                    "/api/auth/**",
+                    "/auth/login",
+                    "/auth/register",
+                    "/auth/refresh-token",
+                    "/auth/logout",
+                    "/api/auth/login",
+                    "/api/auth/register",
+                    "/api/auth/refresh-token",
+                    "/api/auth/logout",
                     "/v3/api-docs/**",
                     "/swagger-ui/**",
                     "/swagger-ui.html",

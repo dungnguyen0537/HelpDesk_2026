@@ -70,6 +70,7 @@ export default function App() {
           <Route path="tickets/:id" element={<TicketDetailPage />} />
           <Route path="create-ticket" element={<CustomerCreateTicketPage />} />
           <Route path="faq" element={<CustomerFAQPage />} />
+          <Route path="profile" element={<ProfilePage />} />
         </Route>
 
         {/* 2. ADMIN & STAFF CONSOLE LAYOUT (Admin / Agent / Manager ONLY) */}

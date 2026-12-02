@@ -2,8 +2,11 @@ import axiosClient from './axiosClient';
 
 export const authApi = {
   login: async (credentials) => {
-    // credentials: { usernameOrEmail, password }
-    return await axiosClient.post('/auth/login', credentials);
+    // Backend LoginRequest expects { username, password } (accepts username or email)
+    return await axiosClient.post('/auth/login', {
+      username: credentials.username || credentials.usernameOrEmail,
+      password: credentials.password,
+    });
   },
 
   register: async (userData) => {

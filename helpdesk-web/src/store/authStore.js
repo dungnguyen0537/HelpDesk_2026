@@ -1,13 +1,24 @@
 import { create } from 'zustand';
 
+function safeParseUser(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    localStorage.removeItem('helpdesk_user');
+    return null;
+  }
+}
+
 export const useAuthStore = create((set) => {
-  const storedUser = localStorage.getItem('helpdesk_user');
+  const storedUser = safeParseUser(localStorage.getItem('helpdesk_user'));
   const storedToken = localStorage.getItem('helpdesk_token');
 
   return {
-    user: storedUser ? JSON.parse(storedUser) : null,
+    user: storedUser,
     token: storedToken || null,
-    isAuthenticated: Boolean(storedToken),
+    isAuthenticated: Boolean(storedToken && storedUser),
     isLoading: false,
     error: null,
 

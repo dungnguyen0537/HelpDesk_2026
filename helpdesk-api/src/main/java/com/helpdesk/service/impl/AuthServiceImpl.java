@@ -6,12 +6,14 @@ import com.helpdesk.dto.auth.LoginRequest;
 import com.helpdesk.dto.auth.RefreshTokenRequest;
 import com.helpdesk.dto.auth.RegisterRequest;
 import com.helpdesk.dto.user.UserResponse;
+import com.helpdesk.entity.Department;
 import com.helpdesk.entity.User;
 import com.helpdesk.enums.UserRole;
 import com.helpdesk.exception.BadRequestException;
 import com.helpdesk.exception.ConflictException;
 import com.helpdesk.exception.ResourceNotFoundException;
 import com.helpdesk.exception.UnauthorizedException;
+import com.helpdesk.repository.DepartmentRepository;
 import com.helpdesk.repository.UserRepository;
 import com.helpdesk.security.JwtTokenProvider;
 import com.helpdesk.service.AuthService;
@@ -31,6 +33,7 @@ import java.time.OffsetDateTime;
 public class AuthServiceImpl implements AuthService {
 
     private final UserRepository userRepository;
+    private final DepartmentRepository departmentRepository;
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final JwtTokenProvider tokenProvider;
@@ -71,6 +74,11 @@ public class AuthServiceImpl implements AuthService {
             throw new ConflictException("Email '" + request.getEmail() + "' đã được sử dụng");
         }
 
+        Department department = null;
+        if (request.getDepartmentId() != null) {
+            department = departmentRepository.findById(request.getDepartmentId()).orElse(null);
+        }
+
         // Tài khoản tự đăng ký mặc định là CUSTOMER và isActive = false (chờ Admin/Manager duyệt)
         User user = User.builder()
                 .username(request.getUsername())
@@ -78,16 +86,15 @@ public class AuthServiceImpl implements AuthService {
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .fullName(request.getFullName())
                 .phoneNumber(request.getPhoneNumber())
+                .department(department)
                 .role(UserRole.CUSTOMER)
                 .isActive(false)
                 .build();
 
         User savedUser = userRepository.save(user);
 
-        String accessToken = tokenProvider.generateTokenFromUsername(savedUser.getUsername());
-        String refreshToken = tokenProvider.generateRefreshToken(savedUser.getUsername());
-
-        return buildAuthResponse(savedUser, accessToken, refreshToken);
+        // Không cấp JWT token cho tài khoản đang chờ phê duyệt (isActive = false)
+        return buildAuthResponse(savedUser, null, null);
     }
 
     @Override

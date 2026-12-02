@@ -29,6 +29,7 @@ export default function CreateTicketPage() {
   });
 
   const [attachments, setAttachments] = useState([]);
+  const [fileError, setFileError] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [success, setSuccess] = useState(false);
@@ -42,8 +43,23 @@ export default function CreateTicketPage() {
   };
 
   const processFiles = (files) => {
+    setFileError('');
     const fileArray = Array.from(files);
-    fileArray.forEach((file) => {
+    if (attachments.length + fileArray.length > 5) {
+      setFileError('Mỗi phiếu chỉ được đính kèm tối đa 5 tệp tin (theo UC 2.6.1).');
+      return;
+    }
+    const maxBytes = 10 * 1024 * 1024; // 10 MB
+    const validFiles = [];
+    for (const file of fileArray) {
+      if (file.size > maxBytes) {
+        setFileError(`Tệp "${file.name}" vượt quá dung lượng tối đa 10 MB.`);
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    validFiles.forEach((file) => {
       const sizeStr =
         file.size < 1024 * 1024
           ? `${(file.size / 1024).toFixed(0)} KB`
@@ -130,6 +146,7 @@ export default function CreateTicketPage() {
         description: formData.description,
         creator: creatorName,
         creatorEmail: creatorEmail,
+        creatorUsername: user?.username || '',
         attachments: attachments,
       });
 
@@ -282,9 +299,16 @@ export default function CreateTicketPage() {
                 <span className="text-primary-600 font-semibold underline">Duyệt file từ máy tính</span>
               </p>
               <p className="text-[11px] text-slate-400 mt-1">
-                Hỗ trợ PNG, JPG, GIF, WebP, PDF, DOCX, ZIP tối đa 20MB/file
+                Hỗ trợ PNG, JPG, GIF, WebP, PDF, DOCX, XLSX tối đa 5 tệp, 10MB/file
               </p>
             </div>
+
+            {fileError && (
+              <div className="mt-2 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                <span>{fileError}</span>
+              </div>
+            )}
 
             {/* Uploaded Files & Image Previews List */}
             {attachments.length > 0 && (

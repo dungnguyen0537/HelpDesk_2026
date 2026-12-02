@@ -16,66 +16,18 @@ import {
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
 import Badge from '../components/common/Badge';
+import { useAdminStore } from '../store/adminStore';
 
 export default function AdminSlaPoliciesPage() {
+  const {
+    slaPolicies,
+    addSlaPolicy,
+    updateSlaPolicy,
+    toggleSlaPolicyStatus,
+  } = useAdminStore();
+
   const [searchTerm, setSearchTerm] = useState('');
   const [showModal, setShowModal] = useState(false);
-
-  // Initial SLA Policies Matrix
-  const [slaPolicies, setSlaPolicies] = useState([
-    {
-      id: 1,
-      name: 'Chính Sách Khẩn Cấp P1 (Urgent Outage)',
-      priority: 'URGENT',
-      priorityColor: 'bg-rose-50 text-rose-700 border-rose-200',
-      firstResponseMinutes: 15,
-      resolutionMinutes: 120, // 2h
-      escalationThreshold: '15% thời gian còn lại (18 phút)',
-      applicableCategory: 'Toàn bộ sự cố sập mạng, lỗi máy chủ, hỏng thiết bị lõi',
-      targetCompliance: '99.5%',
-      actualCompliance: '98.8%',
-      isActive: true,
-    },
-    {
-      id: 2,
-      name: 'Chính Sách Ưu Tiên Cao P2 (High Critical)',
-      priority: 'HIGH',
-      priorityColor: 'bg-amber-50 text-amber-700 border-amber-200',
-      firstResponseMinutes: 30,
-      resolutionMinutes: 240, // 4h
-      escalationThreshold: '20% thời gian còn lại (48 phút)',
-      applicableCategory: 'Lỗi phần mềm ERP kế toán, hỏng máy trạm nhân viên chủ chốt',
-      targetCompliance: '98.0%',
-      actualCompliance: '99.1%',
-      isActive: true,
-    },
-    {
-      id: 3,
-      name: 'Chính Sách Bình Thường P3 (Standard Medium)',
-      priority: 'MEDIUM',
-      priorityColor: 'bg-blue-50 text-blue-700 border-blue-200',
-      firstResponseMinutes: 60,
-      resolutionMinutes: 480, // 8h
-      escalationThreshold: '25% thời gian còn lại (2 giờ)',
-      applicableCategory: 'Phần mềm chạy chậm, xin cấp quyền truy cập tài liệu dùng chung',
-      targetCompliance: '95.0%',
-      actualCompliance: '97.4%',
-      isActive: true,
-    },
-    {
-      id: 4,
-      name: 'Chính Sách Tiêu Chuẩn P4 (Low Support)',
-      priority: 'LOW',
-      priorityColor: 'bg-slate-50 text-slate-700 border-slate-200',
-      firstResponseMinutes: 120,
-      resolutionMinutes: 1440, // 24h
-      escalationThreshold: '30% thời gian còn lại (7.2 giờ)',
-      applicableCategory: 'Cài đặt phần mềm mới, mượn thiết bị máy chiếu, khảo sát ý kiến',
-      targetCompliance: '95.0%',
-      actualCompliance: '98.9%',
-      isActive: true,
-    },
-  ]);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -96,9 +48,7 @@ export default function AdminSlaPoliciesPage() {
   const [editError, setEditError] = useState('');
 
   const togglePolicyStatus = (id) => {
-    setSlaPolicies(
-      slaPolicies.map((p) => (p.id === id ? { ...p, isActive: !p.isActive } : p))
-    );
+    toggleSlaPolicyStatus(id);
   };
 
   const handleOpenEdit = (policy) => {
@@ -127,18 +77,11 @@ export default function AdminSlaPoliciesPage() {
       return;
     }
 
-    setSlaPolicies(
-      slaPolicies.map((p) =>
-        p.id === editingPolicy.id
-          ? {
-              ...p,
-              firstResponseMinutes: resp,
-              resolutionMinutes: resol,
-              escalationThreshold: editFormData.escalationThreshold || p.escalationThreshold,
-            }
-          : p
-      )
-    );
+    updateSlaPolicy(editingPolicy.id, {
+      firstResponseMinutes: resp,
+      resolutionMinutes: resol,
+      escalationThreshold: editFormData.escalationThreshold || editingPolicy.escalationThreshold,
+    });
     setEditingPolicy(null);
     setEditError('');
   };
@@ -147,26 +90,15 @@ export default function AdminSlaPoliciesPage() {
     e.preventDefault();
     if (!formData.name) return;
 
-    const newPolicy = {
-      id: Date.now(),
+    addSlaPolicy({
       name: formData.name,
       priority: formData.priority,
-      priorityColor:
-        formData.priority === 'URGENT'
-          ? 'bg-rose-50 text-rose-700 border-rose-200'
-          : formData.priority === 'HIGH'
-          ? 'bg-amber-50 text-amber-700 border-amber-200'
-          : 'bg-blue-50 text-blue-700 border-blue-200',
       firstResponseMinutes: parseInt(formData.firstResponseMinutes) || 30,
       resolutionMinutes: (parseFloat(formData.resolutionHours) || 4) * 60,
       escalationThreshold: formData.escalationThreshold || '15% thời gian',
       applicableCategory: formData.applicableCategory || 'Tất cả các loại sự cố',
-      targetCompliance: '98.0%',
-      actualCompliance: '100%',
-      isActive: true,
-    };
+    });
 
-    setSlaPolicies([...slaPolicies, newPolicy]);
     setFormData({
       name: '',
       priority: 'MEDIUM',

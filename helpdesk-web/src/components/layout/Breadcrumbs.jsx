@@ -11,6 +11,7 @@ const routeNameMap = {
   admin: 'Quản trị hệ thống',
   users: 'Người dùng',
   departments: 'Phòng ban',
+  categories: 'Danh mục sự cố',
   'sla-policies': 'Chính sách SLA',
   profile: 'Hồ sơ cá nhân',
 };
