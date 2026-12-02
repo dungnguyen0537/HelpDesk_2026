@@ -1,6 +1,7 @@
 export function formatDate(dateString) {
   if (!dateString) return '--';
   const date = new Date(dateString);
+  if (Number.isNaN(date.getTime())) return String(dateString);
   return new Intl.DateTimeFormat('vi-VN', {
     day: '2-digit',
     month: '2-digit',
@@ -14,6 +15,7 @@ export function formatTimeAgo(dateString) {
   if (!dateString) return '';
   const now = new Date();
   const past = new Date(dateString);
+  if (Number.isNaN(past.getTime())) return '';
   const diffInSeconds = Math.floor((now - past) / 1000);
 
   if (diffInSeconds < 60) return 'Vừa xong';

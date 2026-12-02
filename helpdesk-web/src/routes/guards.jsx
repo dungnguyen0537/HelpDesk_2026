@@ -1,9 +1,10 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 
 export function ProtectedRoute({ children, allowedRoles }) {
   const { isAuthenticated, user } = useAuthStore();
+  const location = useLocation();
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
@@ -11,8 +12,15 @@ export function ProtectedRoute({ children, allowedRoles }) {
 
   // Phân quyền chặt chẽ: Nếu role không nằm trong allowedRoles
   if (allowedRoles && (!user || !allowedRoles.includes(user.role))) {
-    // Khách hàng / User tuyệt đối không được vào trang quản trị
+    // Khách hàng / User tuyệt đối không được vào trang quản trị,
+    // nhưng nếu mở đúng link chi tiết phiếu hoặc hồ sơ thì chuyển về đúng route của Portal
     if (user?.role === 'CUSTOMER') {
+      if (location.pathname.startsWith('/tickets/') && location.pathname !== '/tickets/new') {
+        return <Navigate to={`/portal${location.pathname}`} replace />;
+      }
+      if (location.pathname === '/profile') {
+        return <Navigate to="/portal/profile" replace />;
+      }
       return <Navigate to="/portal" replace />;
     }
     return <Navigate to="/dashboard" replace />;
