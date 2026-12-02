@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Users,
   Plus,
@@ -40,8 +40,12 @@ const ROLES_LIST = [
 ];
 
 export default function AdminUsersPage() {
-  const { users, addUser, updateUser, toggleUserStatus, resetPassword, approveUser, rejectUser } =
+  const { users, fetchUsers, addUser, updateUser, toggleUserStatus, resetPassword, approveUser, rejectUser } =
     useUserStore();
+
+  useEffect(() => {
+    fetchUsers();
+  }, [fetchUsers]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');

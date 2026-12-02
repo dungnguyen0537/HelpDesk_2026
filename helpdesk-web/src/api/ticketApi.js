@@ -13,12 +13,16 @@ export const ticketApi = {
     return await axiosClient.post('/tickets', ticketData);
   },
 
-  updateTicketStatus: async (id, status) => {
-    return await axiosClient.patch(`/tickets/${id}/status`, { status });
+  updateTicketStatus: async (id, status, solutionNote) => {
+    return await axiosClient.patch(`/tickets/${id}/status`, { status, solutionNote });
   },
 
-  assignTicket: async (id, assigneeId) => {
-    return await axiosClient.patch(`/tickets/${id}/assign`, { assigneeId });
+  assignTicket: async (id, assigneeId, note) => {
+    return await axiosClient.patch(`/tickets/${id}/assign`, { assigneeId, note });
+  },
+
+  getComments: async (id) => {
+    return await axiosClient.get(`/tickets/${id}/comments`);
   },
 
   addComment: async (id, commentData) => {

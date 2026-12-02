@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -34,6 +34,8 @@ export default function TicketDetailPage() {
 
   const {
     tickets,
+    fetchTickets,
+    fetchTicketComments,
     updateTicketStatus,
     updateTicketPriority,
     assignTicket,
@@ -43,6 +45,12 @@ export default function TicketDetailPage() {
     reopenTicket,
     rateTicket,
   } = useTicketStore();
+
+  useEffect(() => {
+    fetchTickets().then(() => {
+      if (id) fetchTicketComments(id);
+    });
+  }, [id, fetchTickets, fetchTicketComments]);
   const { user } = useAuthStore();
   const allUsers = useUserStore((state) => state.users);
 

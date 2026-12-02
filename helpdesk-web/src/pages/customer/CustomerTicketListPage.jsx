@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Ticket,
@@ -27,6 +27,11 @@ export default function CustomerTicketListPage() {
   const { user } = useAuthStore();
   const navigate = useNavigate();
   const allTickets = useTicketStore((state) => state.tickets);
+  const fetchTickets = useTicketStore((state) => state.fetchTickets);
+
+  useEffect(() => {
+    fetchTickets();
+  }, [fetchTickets]);
   const reopenTicket = useTicketStore((state) => state.reopenTicket);
   const rateTicket = useTicketStore((state) => state.rateTicket);
   const cancelTicket = useTicketStore((state) => state.cancelTicket);

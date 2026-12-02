@@ -19,15 +19,20 @@ export default function TicketListPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const tickets = useTicketStore((state) => state.tickets);
+  const fetchTickets = useTicketStore((state) => state.fetchTickets);
   const { user } = useAuthStore();
 
   const isAgent = user?.role === 'AGENT';
 
-  const [activeTab, setActiveTab] = useState(isAgent ? 'MY_ASSIGNED' : 'ALL');
+  const [activeTab, setActiveTab] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
   const [selectedPriority, setSelectedPriority] = useState('ALL');
   const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    fetchTickets();
+  }, [fetchTickets]);
 
   useEffect(() => {
     const q = searchParams.get('q');

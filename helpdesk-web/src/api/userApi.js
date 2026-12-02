@@ -1,0 +1,19 @@
+import axiosClient from './axiosClient';
+
+export const userApi = {
+  getUsers: async (params = { page: 0, size: 100 }) => {
+    return await axiosClient.get('/users', { params });
+  },
+
+  createUser: async (userData) => {
+    return await axiosClient.post('/users', userData);
+  },
+
+  updateUser: async (id, userData) => {
+    return await axiosClient.put(`/users/${id}`, userData);
+  },
+
+  deleteUser: async (id) => {
+    return await axiosClient.delete(`/users/${id}`);
+  },
+};

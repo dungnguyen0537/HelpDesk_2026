@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Ticket,
@@ -31,6 +31,11 @@ import {
 export default function DashboardPage() {
   const navigate = useNavigate();
   const tickets = useTicketStore((state) => state.tickets);
+  const fetchTickets = useTicketStore((state) => state.fetchTickets);
+
+  useEffect(() => {
+    fetchTickets();
+  }, [fetchTickets]);
 
   // Dynamic KPI Metrics
   const totalTickets = tickets.length;

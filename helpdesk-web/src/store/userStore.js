@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { userApi } from '../api/userApi';
+import { isBackendSession } from '../api/axiosClient';
 
 // Danh sách tài khoản nội bộ doanh nghiệp ban đầu chuẩn hóa
 export const INITIAL_USERS = [
@@ -293,6 +295,7 @@ export const useUserStore = create(
 
       // Phê duyệt tài khoản tự đăng ký (Admin hoặc Manager thực hiện)
       approveUser: (userId, approvedBy = 'Quản trị viên') => {
+        const target = get().users.find((u) => u.id === userId);
         set((state) => ({
           users: state.users.map((u) => {
             if (u.id === userId) {
@@ -307,7 +310,52 @@ export const useUserStore = create(
             return u;
           }),
         }));
+        if (isBackendSession() && (target?.backendId || typeof userId === 'number')) {
+          userApi.updateUser(target?.backendId || userId, { isActive: true }).catch(() => {});
+        }
         return { success: true, message: 'Đã phê duyệt và kích hoạt tài khoản thành công.' };
+      },
+
+      // Đồng bộ danh sách người dùng từ Backend PostgreSQL (Admin/Manager)
+      fetchUsers: async () => {
+        if (!isBackendSession()) return;
+        try {
+          const res = await userApi.getUsers({ page: 0, size: 100 });
+          const pageData = res?.data || res;
+          const items = Array.isArray(pageData?.content)
+            ? pageData.content
+            : Array.isArray(pageData)
+            ? pageData
+            : [];
+          if (items.length > 0) {
+            const mapped = items.map((u) => ({
+              id: u.id,
+              backendId: u.id,
+              employeeId: `EMP-${String(u.id).padStart(4, '0')}`,
+              fullName: u.fullName || u.username,
+              username: u.username,
+              email: u.email,
+              role: u.role || 'CUSTOMER',
+              department: u.departmentName || 'IT Operations & Hạ Tầng Mạng',
+              departmentId: u.departmentId || 1,
+              phone: u.phoneNumber || '',
+              avatar: u.avatarUrl || '',
+              isActive: Boolean(u.isActive),
+              approvalStatus: u.isActive ? 'APPROVED' : 'PENDING',
+              createdAt: u.createdAt || new Date().toISOString(),
+              lastLoginAt: u.lastLoginAt || null,
+            }));
+            set((state) => {
+              const backendUsernames = new Set(mapped.map((m) => m.username.toLowerCase()));
+              const localOnly = state.users.filter(
+                (u) => !u.backendId && !backendUsernames.has((u.username || '').toLowerCase())
+              );
+              return { users: [...mapped, ...localOnly] };
+            });
+          }
+        } catch (err) {
+          console.warn('Could not fetch users from backend:', err?.message);
+        }
       },
 
       // Từ chối phê duyệt tài khoản tự đăng ký
@@ -408,3 +456,11 @@ export const useUserStore = create(
     }
   )
 );
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'helpdesk_users_store') {
+      useUserStore.persist.rehydrate();
+    }
+  });
+}

@@ -34,7 +34,7 @@ export default function CreateTicketPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [success, setSuccess] = useState(false);
 
-  const { createTicket } = useTicketStore();
+  const { createTicketAsync } = useTicketStore();
   const { user } = useAuthStore();
 
   const handleChange = (e) => {
@@ -129,16 +129,10 @@ export default function CreateTicketPage() {
     setIsLoading(true);
 
     try {
-      try {
-        await ticketApi.createTicket(formData);
-      } catch (err) {
-        // Fallback demo mock
-      }
-
       const creatorName = user ? `${user.fullName} (${user.department || 'Nhân sự'})` : 'Quản trị viên';
       const creatorEmail = user?.email || 'admin@company.com';
 
-      createTicket({
+      await createTicketAsync({
         title: formData.title,
         departmentId: formData.departmentId,
         categoryId: formData.categoryId,

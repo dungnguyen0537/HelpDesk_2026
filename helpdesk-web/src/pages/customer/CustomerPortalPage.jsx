@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -27,7 +27,12 @@ export default function CustomerPortalPage() {
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
   const allTickets = useTicketStore((state) => state.tickets);
+  const fetchTickets = useTicketStore((state) => state.fetchTickets);
   const kbArticles = useKnowledgeStore((state) => state.articles);
+
+  useEffect(() => {
+    fetchTickets();
+  }, [fetchTickets]);
 
   // Service Catalog Categories
   const categories = [

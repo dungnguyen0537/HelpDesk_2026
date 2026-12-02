@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useAdminStore } from './adminStore';
+import { ticketApi } from '../api/ticketApi';
+import { isBackendSession } from '../api/axiosClient';
 
 // 8 Realistic Seed Tickets for HelpDesk Management System
 export const initialTickets = [
@@ -456,10 +458,201 @@ const calculateSLA = (priority) => {
   }
 };
 
+const PRIORITY_TO_BACKEND_ID = {
+  LOW: 1,
+  MEDIUM: 2,
+  HIGH: 3,
+  URGENT: 4,
+};
+
+const mapBackendTicketToUi = (bt) => {
+  const priorityCode = bt.priority?.code || 'MEDIUM';
+  const sla = calculateSLA(priorityCode);
+  const isDone = bt.status === 'RESOLVED' || bt.status === 'CLOSED';
+  const isCancelled = bt.status === 'CANCELLED';
+  const isBreached = Boolean(bt.slaResolutionBreached || bt.slaResponseBreached);
+
+  return {
+    id: bt.ticketNumber || `TIK-${bt.id}`,
+    backendId: bt.id,
+    title: bt.title || 'Yêu cầu hỗ trợ',
+    ticketType: 'INCIDENT',
+    department: bt.department?.name || 'Phòng Hỗ trợ Kỹ thuật & Hạ tầng',
+    departmentId: bt.department?.id || null,
+    category: bt.category?.name || 'Hỗ trợ kỹ thuật',
+    categoryId: bt.category?.id || null,
+    creator: bt.creator?.fullName || bt.creator?.username || 'Người dùng',
+    creatorEmail: bt.creator?.email || '',
+    creatorUsername: bt.creator?.username || '',
+    requester: bt.creator?.fullName || bt.creator?.username || 'Người dùng',
+    assignee: bt.assignee?.fullName || null,
+    assigneeId: bt.assignee?.id || null,
+    assignedTo: bt.assignee?.fullName || null,
+    status: bt.status || 'NEW',
+    priority: priorityCode,
+    priorityCode: sla.priorityCode,
+    createdAt: bt.createdAt || new Date().toISOString(),
+    updatedAt: bt.updatedAt || bt.createdAt || new Date().toISOString(),
+    slaResolution: isCancelled ? 'Đã hủy' : isDone ? 'Đạt SLA' : isBreached ? 'Quá hạn SLA' : sla.slaResolution,
+    slaRemaining: isCancelled ? 'Đã hủy' : isDone ? 'Đạt SLA' : isBreached ? 'Quá hạn SLA' : sla.slaRemaining,
+    slaNotice: sla.slaNotice,
+    firstResponseSLA: sla.firstResponseSLA,
+    resolutionSLA: sla.resolutionSLA,
+    eta: sla.eta,
+    isBreached,
+    reopenCount: 0,
+    resolutionReason: '',
+    solutionText: '',
+    rating: null,
+    feedback: '',
+    description: bt.description || '',
+    location: 'Văn phòng làm việc',
+    phone: bt.creator?.phoneNumber || '',
+    attachments: [],
+    comments: [],
+    history: [
+      {
+        id: bt.id || Date.now(),
+        time: bt.createdAt ? new Date(bt.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '',
+        date: bt.createdAt ? new Date(bt.createdAt).toLocaleDateString('vi-VN') : '',
+        content: `Phiếu được đồng bộ từ hệ thống (${bt.creator?.fullName || 'Người dùng'})`,
+        type: 'create',
+      },
+    ],
+  };
+};
+
 export const useTicketStore = create(
   persist(
     (set, get) => ({
       tickets: initialTickets,
+      isSyncing: false,
+
+      // Sync tickets from Backend PostgreSQL when authenticated with a real JWT
+      fetchTickets: async () => {
+        if (!isBackendSession()) return;
+        set({ isSyncing: true });
+        try {
+          const res = await ticketApi.getTickets({ page: 0, size: 100 });
+          const pageData = res?.data || res;
+          const items = Array.isArray(pageData?.content)
+            ? pageData.content
+            : Array.isArray(pageData)
+            ? pageData
+            : [];
+
+          if (items.length > 0) {
+            const mapped = items.map(mapBackendTicketToUi);
+            set((state) => {
+              const existingById = new Map(state.tickets.map((t) => [t.id, t]));
+              const mergedBackend = mapped.map((mt) => {
+                const prev = existingById.get(mt.id);
+                if (!prev) return mt;
+                return {
+                  ...prev,
+                  ...mt,
+                  // Preserve locally cached comments/attachments/history until comments API loads
+                  comments: prev.comments?.length ? prev.comments : mt.comments,
+                  attachments: prev.attachments?.length ? prev.attachments : mt.attachments,
+                  history: prev.history?.length ? prev.history : mt.history,
+                  rating: prev.rating ?? mt.rating,
+                  feedback: prev.feedback || mt.feedback,
+                  resolutionReason: prev.resolutionReason || mt.resolutionReason,
+                  solutionText: prev.solutionText || mt.solutionText,
+                };
+              });
+
+              const backendIds = new Set(mergedBackend.map((t) => t.id));
+              const localOnly = state.tickets.filter((t) => !t.backendId && !backendIds.has(t.id));
+              return { tickets: [...mergedBackend, ...localOnly] };
+            });
+          }
+        } catch (err) {
+          console.warn('Could not fetch tickets from backend, using local store:', err?.message);
+        } finally {
+          set({ isSyncing: false });
+        }
+      },
+
+      // Sync comments for a specific ticket from Backend PostgreSQL
+      fetchTicketComments: async (ticketId) => {
+        if (!isBackendSession()) return;
+        const ticket = get().tickets.find((t) => t.id === ticketId);
+        if (!ticket?.backendId) return;
+
+        try {
+          const res = await ticketApi.getComments(ticket.backendId);
+          const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+          const mappedComments = list.map((c) => ({
+            id: c.id,
+            author: c.user?.fullName || c.user?.username || 'Người dùng',
+            role: c.user?.role || 'AGENT',
+            time: c.createdAt
+              ? new Date(c.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+              : 'Vừa xong',
+            createdAt: c.createdAt || new Date().toISOString(),
+            content: c.content,
+            isInternal: Boolean(c.isInternal),
+          }));
+
+          set((state) => ({
+            tickets: state.tickets.map((t) =>
+              t.id === ticketId ? { ...t, comments: mappedComments } : t
+            ),
+          }));
+        } catch (err) {
+          console.warn('Could not fetch ticket comments from backend:', err?.message);
+        }
+      },
+
+      // Create ticket with real Backend PostgreSQL sync (falls back to local store if offline/mock)
+      createTicketAsync: async (ticketData) => {
+        const priorityIdMap = { '1': 'LOW', '2': 'MEDIUM', '3': 'HIGH', '4': 'URGENT' };
+        const explicitPriority =
+          ticketData.priority || (ticketData.priorityId ? priorityIdMap[String(ticketData.priorityId)] : null);
+        const impact = ticketData.impact || 'PERSONAL';
+        const urgency = ticketData.urgency || explicitPriority || 'MEDIUM';
+        const resolvedPrio = ticketData.isClassroomEmergency
+          ? 'URGENT'
+          : explicitPriority
+          ? resolvePriority(explicitPriority)
+          : resolvePriority(null, impact, urgency);
+
+        if (isBackendSession()) {
+          try {
+            const payload = {
+              title: ticketData.title || 'Yêu cầu hỗ trợ kỹ thuật',
+              description: ticketData.description || 'Không có mô tả',
+              categoryId: Number(ticketData.categoryId || ticketData.category) || 1,
+              priorityId: Number(ticketData.priorityId) || PRIORITY_TO_BACKEND_ID[resolvedPrio] || 2,
+              departmentId: Number(ticketData.departmentId) || 1,
+            };
+            const res = await ticketApi.createTicket(payload);
+            const bt = res?.data || res;
+            if (bt && (bt.id || bt.ticketNumber)) {
+              const uiTicket = {
+                ...mapBackendTicketToUi(bt),
+                location: ticketData.location || 'Văn phòng làm việc',
+                phone: ticketData.phone || bt.creator?.phoneNumber || '',
+                attachments: ticketData.attachments || [],
+              };
+              set((state) => ({
+                tickets: [uiTicket, ...state.tickets.filter((t) => t.id !== uiTicket.id)],
+              }));
+              useAdminStore.getState().addNotification({
+                ticketId: uiTicket.id,
+                title: `Phiếu mới ${uiTicket.id}: ${uiTicket.title}`,
+                type: 'new_ticket',
+              });
+              return uiTicket;
+            }
+          } catch (err) {
+            console.warn('Backend createTicket failed, falling back to local store:', err?.message);
+          }
+        }
+
+        return get().createTicket(ticketData);
+      },
 
       // Create a new ticket
       createTicket: (ticketData) => {
@@ -549,6 +742,7 @@ export const useTicketStore = create(
       // Update ticket status
       updateTicketStatus: (ticketId, newStatus) => {
         const { time, date, iso } = getCurrentTimestamp();
+        const target = get().tickets.find((t) => t.id === ticketId);
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -577,6 +771,11 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        if (target?.backendId && isBackendSession()) {
+          const backendStatus = newStatus === 'WAITING_USER' ? 'PENDING' : newStatus;
+          ticketApi.updateTicketStatus(target.backendId, backendStatus).catch(() => {});
+        }
       },
 
       // Cancel ticket by creator before agent acceptance (FR03 / UC03 in Baocao_DA)
@@ -770,6 +969,16 @@ export const useTicketStore = create(
             type: 'comment',
           });
         }
+
+        const target = get().tickets.find((t) => t.id === ticketId);
+        if (target?.backendId && isBackendSession()) {
+          ticketApi
+            .addComment(target.backendId, {
+              content: comment.content,
+              isInternal: Boolean(comment.isInternal),
+            })
+            .catch(() => {});
+        }
       },
 
       // Resolve ticket with mandatory cause and solution
@@ -926,3 +1135,12 @@ export const useTicketStore = create(
     }
   )
 );
+
+// Cross-tab sync: keep tickets updated across tabs in the same browser automatically
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'helpdesk_tickets_store') {
+      useTicketStore.persist.rehydrate();
+    }
+  });
+}

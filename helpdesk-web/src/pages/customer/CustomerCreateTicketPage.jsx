@@ -80,7 +80,7 @@ export default function CustomerCreateTicketPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdTicket, setCreatedTicket] = useState(null);
 
-  const { tickets, createTicket } = useTicketStore();
+  const { tickets, createTicketAsync } = useTicketStore();
   const { user } = useAuthStore();
 
   const ticketTypes = [
@@ -228,7 +228,7 @@ export default function CustomerCreateTicketPage() {
     setAttachments((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setIsSubmitting(true);
 
@@ -239,15 +239,17 @@ export default function CustomerCreateTicketPage() {
     const creatorEmail = user?.email || '';
     const creatorUsername = user?.username || '';
 
-    const newTicket = createTicket({
+    const newTicket = await createTicketAsync({
       title: formData.title,
       description: formData.description,
       ticketType: formData.ticketType,
+      categoryId: Number(formData.category) || 1,
       category: categoryName,
       subCategory: formData.subCategory,
       impact: formData.impact,
       urgency: formData.urgency,
       isClassroomEmergency: formData.isClassroomEmergency,
+      departmentId: 1,
       department: 'Trung tâm CNTT & Truyền thông',
       location: formData.location,
       phone: formData.phone,
@@ -258,18 +260,16 @@ export default function CustomerCreateTicketPage() {
       attachments: attachments,
     });
 
-    setTimeout(() => {
-      setIsSubmitting(false);
-      setCreatedTicket({
-        id: newTicket.id,
-        title: newTicket.title,
-        priorityCode: newTicket.priorityCode || 'P3',
-        priorityNotice: newTicket.slaNotice || 'Đang xác định',
-        firstResponseSLA: newTicket.firstResponseSLA || '2 giờ làm việc',
-        resolutionSLA: newTicket.resolutionSLA || '3 ngày làm việc',
-        eta: newTicket.eta || 'Trong ngày',
-      });
-    }, 600);
+    setIsSubmitting(false);
+    setCreatedTicket({
+      id: newTicket.id,
+      title: newTicket.title,
+      priorityCode: newTicket.priorityCode || 'P3',
+      priorityNotice: newTicket.slaNotice || 'Đang xác định',
+      firstResponseSLA: newTicket.firstResponseSLA || '2 giờ làm việc',
+      resolutionSLA: newTicket.resolutionSLA || '3 ngày làm việc',
+      eta: newTicket.eta || 'Trong ngày',
+    });
   };
 
   if (createdTicket) {
