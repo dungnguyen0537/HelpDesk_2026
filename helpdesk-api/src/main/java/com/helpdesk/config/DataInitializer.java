@@ -53,8 +53,9 @@ public class DataInitializer implements CommandLineRunner {
     @Override
     @Transactional
     public void run(String... args) {
-        if (userRepository.count() > 0 && departmentRepository.count() > 0) {
-            log.info("Dữ liệu hệ thống HelpDesk đã tồn tại. Bỏ qua bước khởi tạo mẫu.");
+        // Đảm bảo luôn có 4 tài khoản chuẩn (admin/manager/agent/customer - password123) ngay cả khi Flyway V2 đã seed
+        if (userRepository.existsByUsername("manager") && userRepository.existsByUsername("agent") && userRepository.existsByUsername("customer")) {
+            log.info("Dữ liệu tài khoản chuẩn HelpDesk đã tồn tại. Bỏ qua bước khởi tạo mẫu.");
             return;
         }
 
@@ -87,10 +88,10 @@ public class DataInitializer implements CommandLineRunner {
         // 5. Users (admin/password123, agent/password123, manager/password123, customer/password123)
         String encodedPass = passwordEncoder.encode("password123");
 
-        User adminUser = createUserIfNotFound("admin", "admin@helpdesk.vn", encodedPass, "Quản trị viên Hệ thống", "0901234567", UserRole.ADMIN, itDept);
-        User managerUser = createUserIfNotFound("manager", "manager@helpdesk.vn", encodedPass, "Trưởng phòng IT", "0902345678", UserRole.MANAGER, itDept);
-        User agentUser = createUserIfNotFound("agent", "agent@helpdesk.vn", encodedPass, "Chuyên viên Kỹ thuật", "0903456789", UserRole.AGENT, itDept);
-        User customerUser = createUserIfNotFound("customer", "customer@helpdesk.vn", encodedPass, "Khách hàng Doanh nghiệp", "0904567890", UserRole.CUSTOMER, hrDept);
+        User adminUser = createUserIfNotFound("admin", "admin@doanhnghiep.vn", encodedPass, "Nguyễn Quang Dũng", "0901.234.567", UserRole.ADMIN, itDept);
+        User managerUser = createUserIfNotFound("manager", "cuc.lt@doanhnghiep.vn", encodedPass, "Lê Thị Cúc", "0902.345.678", UserRole.MANAGER, itDept);
+        User agentUser = createUserIfNotFound("agent", "binh.tv@doanhnghiep.vn", encodedPass, "Trần Văn Bình", "0904.567.890", UserRole.AGENT, itDept);
+        User customerUser = createUserIfNotFound("customer", "trang.nt@doanhnghiep.vn", encodedPass, "Nguyễn Thu Trang", "0912.345.678", UserRole.CUSTOMER, hrDept);
 
         // Set manager for itDept
         itDept.setManager(managerUser);

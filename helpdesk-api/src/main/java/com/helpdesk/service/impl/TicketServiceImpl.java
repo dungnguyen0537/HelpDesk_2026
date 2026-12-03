@@ -161,11 +161,16 @@ public class TicketServiceImpl implements TicketService {
         // Use custom pageable if criteria has paging specified and pageable is default
         Pageable effectivePageable = pageable;
         if (criteria != null) {
+            int safePage = Math.max(0, criteria.getPage());
+            int safeSize = Math.min(Math.max(1, criteria.getSize()), 100);
+            String requestedSort = StringUtils.hasText(criteria.getSortBy()) ? criteria.getSortBy().trim() : "createdAt";
+            List<String> allowedSortFields = List.of("createdAt", "updatedAt", "status", "ticketNumber", "slaResolutionDeadline", "id");
+            String safeSortBy = allowedSortFields.contains(requestedSort) ? requestedSort : "createdAt";
             Sort sort = Sort.by(
                     "ASC".equalsIgnoreCase(criteria.getSortDirection()) ? Sort.Direction.ASC : Sort.Direction.DESC,
-                    StringUtils.hasText(criteria.getSortBy()) ? criteria.getSortBy() : "createdAt"
+                    safeSortBy
             );
-            effectivePageable = PageRequest.of(criteria.getPage(), criteria.getSize(), sort);
+            effectivePageable = PageRequest.of(safePage, safeSize, sort);
         }
 
         Specification<Ticket> spec = createTicketSpecification(criteria, currentUser);
@@ -211,17 +216,28 @@ public class TicketServiceImpl implements TicketService {
             boolean wasTerminal = oldStatus == TicketStatus.RESOLVED || oldStatus == TicketStatus.CLOSED || oldStatus == TicketStatus.CANCELLED;
             boolean isTerminal = newStatus == TicketStatus.RESOLVED || newStatus == TicketStatus.CLOSED || newStatus == TicketStatus.CANCELLED;
 
-            if (newStatus == TicketStatus.RESOLVED && ticket.getResolvedAt() == null) {
+            if (newStatus == TicketStatus.RESOLVED) {
+                if (ticket.getFirstRespondedAt() == null) {
+                    ticket.setFirstRespondedAt(now);
+                    if (ticket.getSlaResponseDeadline() != null && now.isAfter(ticket.getSlaResponseDeadline())) {
+                        ticket.setSlaResponseBreached(true);
+                    }
+                }
                 ticket.setResolvedAt(now);
                 if (ticket.getSlaResolutionDeadline() != null && now.isAfter(ticket.getSlaResolutionDeadline())) {
                     ticket.setSlaResolutionBreached(true);
                 }
             } else if (newStatus == TicketStatus.CLOSED && ticket.getClosedAt() == null) {
                 ticket.setClosedAt(now);
-            } else if (newStatus == TicketStatus.IN_PROGRESS && ticket.getFirstRespondedAt() == null) {
-                ticket.setFirstRespondedAt(now);
-                if (ticket.getSlaResponseDeadline() != null && now.isAfter(ticket.getSlaResponseDeadline())) {
-                    ticket.setSlaResponseBreached(true);
+            } else if (newStatus == TicketStatus.IN_PROGRESS) {
+                if (oldStatus == TicketStatus.RESOLVED || oldStatus == TicketStatus.CLOSED) {
+                    ticket.setResolvedAt(null);
+                }
+                if (ticket.getFirstRespondedAt() == null) {
+                    ticket.setFirstRespondedAt(now);
+                    if (ticket.getSlaResponseDeadline() != null && now.isAfter(ticket.getSlaResponseDeadline())) {
+                        ticket.setSlaResponseBreached(true);
+                    }
                 }
             }
 
@@ -276,6 +292,10 @@ public class TicketServiceImpl implements TicketService {
 
         User assignee = userRepository.findById(request.getAssigneeId())
                 .orElseThrow(() -> new ResourceNotFoundException("Kỹ thuật viên", "id", request.getAssigneeId()));
+
+        if (assignee.getRole() == UserRole.CUSTOMER || !Boolean.TRUE.equals(assignee.getIsActive())) {
+            throw new BadRequestException("Chỉ có thể phân công cho nhân viên kỹ thuật / quản lý đang hoạt động");
+        }
 
         User oldAssignee = ticket.getAssignee();
         boolean isSameAssignee = oldAssignee != null && oldAssignee.getId().equals(assignee.getId());
@@ -350,8 +370,8 @@ public class TicketServiceImpl implements TicketService {
             isInternal = false;
         }
 
-        // If agent responded for first time, update firstRespondedAt
-        if (currentUser.getRole() != UserRole.CUSTOMER && ticket.getFirstRespondedAt() == null) {
+        // If agent responded publicly for first time, update firstRespondedAt
+        if (currentUser.getRole() != UserRole.CUSTOMER && !isInternal && ticket.getFirstRespondedAt() == null) {
             ticket.setFirstRespondedAt(OffsetDateTime.now());
             if (ticket.getSlaResponseDeadline() != null && ticket.getFirstRespondedAt().isAfter(ticket.getSlaResponseDeadline())) {
                 ticket.setSlaResponseBreached(true);

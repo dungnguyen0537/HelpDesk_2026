@@ -151,10 +151,16 @@ export default function KnowledgeBasePage() {
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  // Helper to format inline markdown safely
+  // Helper to escape HTML entities first (prevents stored XSS), then format inline markdown safely
   const renderInlineFormatted = (rawText) => {
     if (!rawText) return '';
-    let formatted = rawText.replace(
+    let formatted = String(rawText)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+    formatted = formatted.replace(
       /`([^`]+)`/g,
       '<code class="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-800 font-mono text-[11px] border border-slate-200 font-semibold">$1</code>'
     );

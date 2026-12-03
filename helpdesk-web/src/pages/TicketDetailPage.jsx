@@ -34,6 +34,7 @@ export default function TicketDetailPage() {
 
   const {
     tickets,
+    isSyncing,
     fetchTickets,
     fetchTicketComments,
     updateTicketStatus,
@@ -60,6 +61,7 @@ export default function TicketDetailPage() {
   const dynamicTechnicians = allUsers
     .filter((u) => u.isActive && (u.role === 'AGENT' || u.role === 'MANAGER' || u.role === 'ADMIN'))
     .map((u) => ({
+      id: u.backendId || u.id,
       value: u.fullName,
       label: `${u.fullName} (${u.role === 'ADMIN' ? 'Admin' : u.role === 'MANAGER' ? 'Quản Lý' : 'Kỹ Thuật'})`,
     }));
@@ -84,27 +86,36 @@ export default function TicketDetailPage() {
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
 
-  // Find ticket from store by ID
-  const ticket = tickets.find((t) => t.id === id);
+  // Find ticket from store by ticketNumber/id OR numeric backendId
+  const ticket = tickets.find((t) => t.id === id || (t.backendId && String(t.backendId) === String(id)));
 
-  // Enforce ownership check for CUSTOMER role (UC 2.6.3 Step 2.3)
+  // Enforce strict ownership check for CUSTOMER role (UC 2.6.3 Step 2.3)
   const isTicketOwner = (() => {
     if (!ticket || !user) return false;
     if (isStaff) return true;
+    if (ticket.creatorId && user.id && Number(ticket.creatorId) === Number(user.id)) return true;
     const userEmail = (user.email || '').toLowerCase().trim();
     const userName = (user.fullName || '').toLowerCase().trim();
     const userUsername = (user.username || '').toLowerCase().trim();
     const tEmail = (ticket.creatorEmail || '').toLowerCase().trim();
-    const tCreator = (ticket.creator || '').toLowerCase().trim();
-    const tRequester = (ticket.requester || '').toLowerCase().trim();
+    const tCreatorBase = (ticket.creator || '').split('(')[0].toLowerCase().trim();
+    const tRequesterBase = (ticket.requester || '').split('(')[0].toLowerCase().trim();
     const tUsername = (ticket.creatorUsername || '').toLowerCase().trim();
 
     if (userEmail && tEmail && tEmail === userEmail) return true;
     if (userUsername && tUsername && tUsername === userUsername) return true;
-    if (userName && tCreator && tCreator.includes(userName)) return true;
-    if (userName && tRequester && tRequester.includes(userName)) return true;
+    if (userName && tCreatorBase && tCreatorBase === userName) return true;
+    if (userName && tRequesterBase && tRequesterBase === userName) return true;
     return false;
   })();
+
+  if (!ticket && isSyncing) {
+    return (
+      <div className="max-w-2xl mx-auto py-16 text-center space-y-3">
+        <p className="text-sm font-semibold text-slate-600">Đang tải thông tin phiếu hỗ trợ...</p>
+      </div>
+    );
+  }
 
   if (!ticket || !isTicketOwner) {
     return (
@@ -152,7 +163,8 @@ export default function TicketDetailPage() {
   };
 
   const handleAssigneeChange = (newAssignee) => {
-    assignTicket(ticket.id, newAssignee);
+    const matchedTech = dynamicTechnicians.find((tech) => tech.value === newAssignee);
+    assignTicket(ticket.id, newAssignee, matchedTech?.id || null);
   };
 
   const handleSendComment = (e) => {

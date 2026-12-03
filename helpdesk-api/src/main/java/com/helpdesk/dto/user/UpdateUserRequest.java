@@ -1,5 +1,6 @@
 package com.helpdesk.dto.user;
 
+import com.helpdesk.enums.UserRole;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -15,11 +16,15 @@ public class UpdateUserRequest {
     @Size(max = 150, message = "Họ và tên tối đa 150 ký tự")
     private String fullName;
 
+    @Size(max = 20, message = "Số điện thoại tối đa 20 ký tự")
     private String phoneNumber;
 
     private Long departmentId;
 
+    private UserRole role;
+
     private Boolean isActive;
 
+    @Size(max = 500, message = "Đường dẫn ảnh đại diện tối đa 500 ký tự")
     private String avatarUrl;
 }

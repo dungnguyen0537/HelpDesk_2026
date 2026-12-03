@@ -47,7 +47,16 @@ export default function LoginPage() {
           password: formData.password,
         });
       } catch (apiErr) {
-        // Backend chưa sẵn sàng, dùng hệ thống xác thực nội bộ userStore
+        // Nếu Backend trả về lỗi HTTP thật (400/401/403 - sai mật khẩu hoặc tài khoản chờ duyệt/bị khóa),
+        // KHÔNG rơi xuống mock local mà báo lỗi trực tiếp cho người dùng.
+        if (apiErr?.response) {
+          const serverMsg =
+            apiErr.response.data?.message ||
+            'Tên đăng nhập hoặc mật khẩu không chính xác.';
+          setErrorMsg(serverMsg);
+          return;
+        }
+        // Chỉ fallback sang userStore khi Backend thật sự không kết nối được (mất mạng / offline)
       }
 
       const apiData = response?.data || response;

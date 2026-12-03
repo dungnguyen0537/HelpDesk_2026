@@ -68,8 +68,9 @@ export default function RegisterPage() {
       const departmentName = DEPARTMENT_MAP[formData.departmentId] || 'Phòng Ban Doanh Nghiệp';
 
       // 1. Thử gửi lên API nếu Backend sẵn sàng
+      let backendUserId = null;
       try {
-        await authApi.register({
+        const apiRes = await authApi.register({
           fullName: formData.fullName,
           username: formData.username,
           email: formData.email,
@@ -77,12 +78,22 @@ export default function RegisterPage() {
           departmentId: Number(formData.departmentId),
           password: formData.password,
         });
+        backendUserId = apiRes?.data?.userId || apiRes?.userId || null;
       } catch (err) {
-        // Tiếp tục lưu vào kho dữ liệu userStore
+        if (err?.response) {
+          const msg =
+            err.response.data?.message ||
+            'Đăng ký không thành công. Tên đăng nhập hoặc email có thể đã tồn tại.';
+          setErrorMsg(msg);
+          setIsLoading(false);
+          return;
+        }
+        // Backend không kết nối được -> tiếp tục lưu vào userStore nội bộ
       }
 
-      // 2. Lưu trực tiếp vào userStore nội bộ với trạng thái tự đăng ký (isSelfRegister: true)
+      // 2. Lưu vào userStore nội bộ kèm backendId (nếu có) với trạng thái chờ duyệt
       const result = addUser({
+        backendId: backendUserId,
         fullName: formData.fullName,
         employeeId: formData.employeeId || `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
         username: formData.username,

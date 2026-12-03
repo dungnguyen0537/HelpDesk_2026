@@ -4,6 +4,8 @@ import Button from '../components/common/Button';
 import Input from '../components/common/Input';
 import { useAuthStore } from '../store/authStore';
 import { useUserStore } from '../store/userStore';
+import { authApi } from '../api/authApi';
+import { isBackendSession } from '../api/axiosClient';
 import { User, Mail, Shield, CheckCircle, AlertCircle, KeyRound, Building, Phone } from 'lucide-react';
 
 export default function ProfilePage() {
@@ -69,7 +71,7 @@ export default function ProfilePage() {
     showNotification('Thông tin hồ sơ cá nhân đã được lưu thành công!');
   };
 
-  const handleChangePasswordSubmit = (e) => {
+  const handleChangePasswordSubmit = async (e) => {
     e.preventDefault();
     if (!passwordForm.currentPassword) {
       showNotification('Vui lòng nhập mật khẩu hiện tại.', 'error');
@@ -86,6 +88,20 @@ export default function ProfilePage() {
 
     if (!user?.id) return;
 
+    if (isBackendSession()) {
+      try {
+        await authApi.changePassword(passwordForm.currentPassword, passwordForm.newPassword);
+        showNotification('Mật khẩu của bạn đã được thay đổi thành công trên máy chủ!');
+        setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      } catch (err) {
+        showNotification(
+          err?.response?.data?.message || 'Đổi mật khẩu thất bại. Vui lòng kiểm tra lại mật khẩu hiện tại.',
+          'error'
+        );
+      }
+      return;
+    }
+
     const res = changePassword(user.id, passwordForm.currentPassword, passwordForm.newPassword);
     if (!res.success) {
       showNotification(res.message, 'error');
@@ -101,7 +117,7 @@ export default function ProfilePage() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 space-y-6">
       <div>
         <h1 className="text-xl md:text-2xl font-bold text-slate-900 tracking-tight">
           Hồ Sơ Cá Nhân & Thiết Lập Tài Khoản

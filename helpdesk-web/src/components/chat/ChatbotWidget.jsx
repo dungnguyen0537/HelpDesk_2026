@@ -120,10 +120,17 @@ Vui lòng mô tả vấn đề kỹ thuật bạn đang gặp phải để đư�
     }
   };
 
-  // Helper to format clean text
+  // Helper to escape HTML (prevents XSS) and format clean text
   const renderFormattedText = (content) => {
+    if (typeof content !== 'string') return null;
     return content.split('\n').map((line, idx) => {
-      let processed = line.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+      const escaped = line
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+      const processed = escaped.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
       if (line.startsWith('* ') || line.startsWith('- ')) {
         return (
           <li

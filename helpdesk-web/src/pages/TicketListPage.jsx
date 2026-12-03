@@ -44,8 +44,10 @@ export default function TicketListPage() {
   }, [searchParams]);
 
   const isAssignedToMe = (t) => {
-    if (!user?.fullName || !t.assignee) return false;
-    return t.assignee.toLowerCase().includes(user.fullName.toLowerCase().trim());
+    if (!user) return false;
+    if (t.assigneeId && user.id && Number(t.assigneeId) === Number(user.id)) return true;
+    if (!user.fullName || !t.assignee) return false;
+    return t.assignee.split('(')[0].toLowerCase().trim() === user.fullName.toLowerCase().trim();
   };
 
   // Dynamic tab counts

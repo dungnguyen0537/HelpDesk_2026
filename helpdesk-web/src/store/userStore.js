@@ -261,6 +261,7 @@ export const useUserStore = create(
 
         const newUser = {
           id: newId,
+          backendId: userData.backendId || null,
           employeeId,
           fullName: userData.fullName.trim(),
           username: usernameLower,
@@ -280,6 +281,31 @@ export const useUserStore = create(
         set((state) => ({
           users: [newUser, ...state.users],
         }));
+
+        // Sync Admin-created users to Backend PostgreSQL
+        if (!isSelf && isBackendSession()) {
+          userApi
+            .createUser({
+              username: usernameLower,
+              email: emailLower,
+              password: userData.password || 'password123',
+              fullName: userData.fullName.trim(),
+              phoneNumber: userData.phone || userData.phoneNumber || '',
+              role: userData.role || 'CUSTOMER',
+              departmentId: Number(userData.departmentId) || 1,
+            })
+            .then((res) => {
+              const createdBackendId = res?.data?.id || res?.id;
+              if (createdBackendId) {
+                set((state) => ({
+                  users: state.users.map((u) =>
+                    u.id === newId ? { ...u, backendId: createdBackendId } : u
+                  ),
+                }));
+              }
+            })
+            .catch(() => {});
+        }
 
         const safeUser = { ...newUser };
         delete safeUser.password;
@@ -379,6 +405,7 @@ export const useUserStore = create(
 
       // Cập nhật thông tin tài khoản
       updateUser: (userId, updateData) => {
+        const target = get().users.find((u) => u.id === userId);
         set((state) => ({
           users: state.users.map((u) => {
             if (u.id !== userId) return u;
@@ -392,26 +419,53 @@ export const useUserStore = create(
             };
           }),
         }));
+        if (isBackendSession() && target?.backendId) {
+          userApi
+            .updateUser(target.backendId, {
+              fullName: updateData.fullName,
+              phoneNumber: updateData.phone || updateData.phoneNumber,
+              role: updateData.role,
+              isActive: updateData.isActive,
+              departmentId: updateData.departmentId ? Number(updateData.departmentId) : undefined,
+            })
+            .catch(() => {});
+        }
         return { success: true, message: 'Cập nhật tài khoản thành công.' };
       },
 
       // Khóa hoặc mở khóa tài khoản
       toggleUserStatus: (userId) => {
+        const target = get().users.find((u) => u.id === userId);
         let newStatus = false;
         set((state) => ({
           users: state.users.map((u) => {
             if (u.id === userId) {
               newStatus = !u.isActive;
-              return { ...u, isActive: newStatus };
+              return { ...u, isActive: newStatus, approvalStatus: newStatus ? 'APPROVED' : u.approvalStatus };
             }
             return u;
           }),
         }));
+        if (isBackendSession() && target?.backendId) {
+          userApi.updateUser(target.backendId, { isActive: newStatus }).catch(() => {});
+        }
         return {
           success: true,
           newStatus,
           message: newStatus ? 'Đã kích hoạt tài khoản.' : 'Đã khóa tài khoản.',
         };
+      },
+
+      // Xóa tài khoản (UC11)
+      deleteUser: (userId) => {
+        const target = get().users.find((u) => u.id === userId);
+        set((state) => ({
+          users: state.users.filter((u) => u.id !== userId),
+        }));
+        if (isBackendSession() && target?.backendId) {
+          userApi.deleteUser(target.backendId).catch(() => {});
+        }
+        return { success: true, message: 'Đã xóa tài khoản khỏi hệ thống.' };
       },
 
       // Đặt lại mật khẩu (Admin/Manager thao tác)

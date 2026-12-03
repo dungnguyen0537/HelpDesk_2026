@@ -41,9 +41,10 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponse login(LoginRequest request) {
-        // Support login by either username or email
-        User user = userRepository.findByUsername(request.getUsername())
-                .or(() -> userRepository.findByEmail(request.getUsername()))
+        // Support login by either username or email (trimmed & case-insensitive)
+        String loginKey = request.getUsername() != null ? request.getUsername().trim() : "";
+        User user = userRepository.findByUsernameIgnoreCase(loginKey)
+                .or(() -> userRepository.findByEmailIgnoreCase(loginKey))
                 .orElseThrow(() -> new UnauthorizedException("Tên đăng nhập hoặc mật khẩu không chính xác"));
 
         if (Boolean.FALSE.equals(user.getIsActive())) {
@@ -119,7 +120,7 @@ public class AuthServiceImpl implements AuthService {
     @Transactional(readOnly = true)
     public AuthResponse refreshToken(RefreshTokenRequest request) {
         String token = request.getRefreshToken();
-        if (!tokenProvider.validateToken(token)) {
+        if (!tokenProvider.validateToken(token) || !tokenProvider.isRefreshToken(token)) {
             throw new UnauthorizedException("Refresh token không hợp lệ hoặc đã hết hạn");
         }
 

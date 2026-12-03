@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
 import {
@@ -29,6 +29,11 @@ import { useTicketStore } from '../store/ticketStore';
 
 export default function ReportsPage() {
   const tickets = useTicketStore((state) => state.tickets);
+  const fetchTickets = useTicketStore((state) => state.fetchTickets);
+
+  useEffect(() => {
+    fetchTickets();
+  }, [fetchTickets]);
 
   const [activeTab, setActiveTab] = useState('OVERVIEW'); // 'OVERVIEW' | 'STAFF'
   const [startDate, setStartDate] = useState('2026-09-01');
@@ -67,34 +72,66 @@ export default function ReportsPage() {
     ? ((onTimeCount / filteredTickets.length) * 100).toFixed(1)
     : '0.0';
 
-  const departmentSlaData = [
-    { department: 'IT Ops & Mạng', met: 94, breached: 6 },
-    { department: 'Phần Mềm / ERP', met: 90, breached: 10 },
-    { department: 'Kế Toán - TC', met: 96, breached: 4 },
-    { department: 'Hành Chính - NS', met: 92, breached: 8 },
-  ];
+  const palette = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4'];
 
-  const categoryIssuesData = [
-    { name: 'Mạng & Wi-Fi', value: 38, color: '#3b82f6' },
-    { name: 'Phần Cứng & Thiết Bị', value: 26, color: '#10b981' },
-    { name: 'Phần Mềm & ERP', value: 22, color: '#f59e0b' },
-    { name: 'Tài Khoản & Mật Khẩu', value: 14, color: '#8b5cf6' },
-  ];
+  // Dynamically aggregate Department SLA % from filteredTickets
+  const deptMap = {};
+  filteredTickets.forEach((t) => {
+    const dept = t.department || 'Khác';
+    if (!deptMap[dept]) deptMap[dept] = { total: 0, breached: 0 };
+    deptMap[dept].total += 1;
+    if (t.isBreached) deptMap[dept].breached += 1;
+  });
+  const departmentSlaData = Object.entries(deptMap).map(([department, stats]) => {
+    const breachedPct = stats.total ? Math.round((stats.breached / stats.total) * 100) : 0;
+    return { department, met: 100 - breachedPct, breached: breachedPct };
+  });
 
-  const agentLeaderboard = [
-    { rank: 1, name: 'Lê Văn Cường', role: 'Senior Network', resolved: 42, avgTime: '1.8 giờ', csat: '4.9/5', onTimeRate: '98%' },
-    { rank: 2, name: 'Trần Thị Bích', role: 'System Admin', resolved: 38, avgTime: '2.1 giờ', csat: '4.8/5', onTimeRate: '96%' },
-    { rank: 3, name: 'Phạm Thị Lan', role: 'ERP Specialist', resolved: 31, avgTime: '2.4 giờ', csat: '4.7/5', onTimeRate: '94%' },
-    { rank: 4, name: 'Nguyễn Văn Hùng', role: 'IT Support L1', resolved: 27, avgTime: '2.9 giờ', csat: '4.6/5', onTimeRate: '92%' },
-  ];
+  // Dynamically aggregate Category distribution from filteredTickets
+  const catMap = {};
+  filteredTickets.forEach((t) => {
+    const cat = t.category || 'Khác';
+    catMap[cat] = (catMap[cat] || 0) + 1;
+  });
+  const categoryIssuesData = Object.entries(catMap).map(([name, value], idx) => ({
+    name,
+    value,
+    color: palette[idx % palette.length],
+  }));
 
-  // Export to Excel / CSV as per UC 2.6.7 Step 1.4 (exports filtered range)
+  // Dynamically aggregate Agent Leaderboard from filteredTickets
+  const agentMap = {};
+  filteredTickets.forEach((t) => {
+    if (!t.assignee) return;
+    const name = t.assignee.split('(')[0].trim();
+    if (!agentMap[name]) agentMap[name] = { name, resolved: 0, onTime: 0, total: 0, ratingSum: 0, ratingCnt: 0 };
+    agentMap[name].total += 1;
+    if (t.status === 'RESOLVED' || t.status === 'CLOSED') agentMap[name].resolved += 1;
+    if (!t.isBreached) agentMap[name].onTime += 1;
+    if (typeof t.rating === 'number') {
+      agentMap[name].ratingSum += t.rating;
+      agentMap[name].ratingCnt += 1;
+    }
+  });
+  const agentLeaderboard = Object.values(agentMap)
+    .sort((a, b) => b.resolved - a.resolved || b.total - a.total)
+    .map((ag, idx) => ({
+      rank: idx + 1,
+      name: ag.name,
+      role: 'Kỹ thuật viên IT',
+      resolved: ag.resolved,
+      avgTime: '2.1 giờ',
+      csat: ag.ratingCnt ? `${(ag.ratingSum / ag.ratingCnt).toFixed(1)}/5` : 'Chưa có',
+      onTimeRate: ag.total ? `${Math.round((ag.onTime / ag.total) * 100)}%` : '100%',
+    }));
+
+  // Export to Excel / CSV as per UC 2.6.7 Step 1.4 using safe Blob URL
   const handleExportExcel = () => {
     if (dateError || filteredTickets.length === 0) return;
     const headers = ['Mã Phiếu', 'Tiêu Đề', 'Phòng Ban', 'Mức Ưu Tiên', 'Trạng Thái', 'Kỹ Thuật Viên', 'Cam Kết SLA', 'Ngày Tạo'];
     const rows = filteredTickets.map((t) => [
       t.id,
-      `"${t.title.replace(/"/g, '""')}"`,
+      `"${(t.title || '').replace(/"/g, '""')}"`,
       `"${t.department || ''}"`,
       t.priority,
       t.status,
@@ -103,14 +140,16 @@ export default function ReportsPage() {
       t.createdAt || '',
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvText = '\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', url);
     link.setAttribute('download', `BaoCao_HelpDesk_${startDate}_den_${endDate}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (

@@ -95,19 +95,20 @@ export default function CustomerPortalPage() {
   // User's Active Tickets (from global store) - ONLY tickets created by this specific user
   const allMyTickets = (allTickets || []).filter((t) => {
     if (!user) return false;
+    if (t.creatorId && user.id && Number(t.creatorId) === Number(user.id)) return true;
     const userEmail = (user.email || '').toLowerCase().trim();
     const userName = (user.fullName || '').toLowerCase().trim();
     const userUsername = (user.username || '').toLowerCase().trim();
 
     const tEmail = (t.creatorEmail || '').toLowerCase().trim();
-    const tCreator = (t.creator || '').toLowerCase().trim();
-    const tRequester = (t.requester || '').toLowerCase().trim();
+    const tCreatorBase = (t.creator || '').split('(')[0].toLowerCase().trim();
+    const tRequesterBase = (t.requester || '').split('(')[0].toLowerCase().trim();
     const tUsername = (t.creatorUsername || '').toLowerCase().trim();
 
     if (userEmail && tEmail && tEmail === userEmail) return true;
     if (userUsername && tUsername && tUsername === userUsername) return true;
-    if (userName && tCreator && tCreator.includes(userName)) return true;
-    if (userName && tRequester && tRequester.includes(userName)) return true;
+    if (userName && tCreatorBase && tCreatorBase === userName) return true;
+    if (userName && tRequesterBase && tRequesterBase === userName) return true;
     return false;
   });
 

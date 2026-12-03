@@ -12,7 +12,8 @@ export const initialTickets = [
     department: 'IT Operations & Mạng',
     category: 'Hạ tầng Mạng & Wifi',
     creator: 'Nguyễn Thu Trang (Marketing)',
-    creatorEmail: 'trang.nt@company.com',
+    creatorEmail: 'trang.nt@doanhnghiep.vn',
+    creatorUsername: 'customer',
     assignee: 'Lê Văn Cường',
     assignedTo: 'Lê Văn Cường (Senior Network)',
     status: 'IN_PROGRESS',
@@ -72,7 +73,8 @@ export const initialTickets = [
     department: 'Phần mềm Kế toán / ERP',
     category: 'Cấp quyền & Reset Mật khẩu',
     creator: 'Trần Văn Mạnh (Kế toán)',
-    creatorEmail: 'manh.tv@company.com',
+    creatorEmail: 'manh.tv@doanhnghiep.vn',
+    creatorUsername: 'manh.tv',
     assignee: 'Phạm Thị Lan',
     assignedTo: 'Phạm Thị Lan (ERP Specialist)',
     status: 'RESOLVED',
@@ -213,7 +215,8 @@ export const initialTickets = [
     department: 'IT Operations & Mạng',
     category: 'Phần cứng & Thiết bị',
     creator: 'Nguyễn Thu Trang (Marketing)',
-    creatorEmail: 'trang.nt@company.com',
+    creatorEmail: 'trang.nt@doanhnghiep.vn',
+    creatorUsername: 'customer',
     assignee: 'Trần Văn Bình',
     assignedTo: 'Trần Văn Bình (Kỹ Thuật Viên IT)',
     status: 'IN_PROGRESS',
@@ -299,7 +302,8 @@ export const initialTickets = [
     department: 'IT Operations & Mạng',
     category: 'Phần mềm & Hệ thống',
     creator: 'Trần Văn Mạnh (Kế toán)',
-    creatorEmail: 'manh.tv@company.com',
+    creatorEmail: 'manh.tv@doanhnghiep.vn',
+    creatorUsername: 'manh.tv',
     assignee: 'Trần Văn Bình',
     assignedTo: 'Trần Văn Bình (Kỹ Thuật Viên IT)',
     status: 'CLOSED',
@@ -482,13 +486,14 @@ const mapBackendTicketToUi = (bt) => {
     category: bt.category?.name || 'Hỗ trợ kỹ thuật',
     categoryId: bt.category?.id || null,
     creator: bt.creator?.fullName || bt.creator?.username || 'Người dùng',
+    creatorId: bt.creator?.id || null,
     creatorEmail: bt.creator?.email || '',
     creatorUsername: bt.creator?.username || '',
     requester: bt.creator?.fullName || bt.creator?.username || 'Người dùng',
     assignee: bt.assignee?.fullName || null,
     assigneeId: bt.assignee?.id || null,
     assignedTo: bt.assignee?.fullName || null,
-    status: bt.status || 'NEW',
+    status: bt.status === 'PENDING' ? 'WAITING_USER' : (bt.status || 'NEW'),
     priority: priorityCode,
     priorityCode: sla.priorityCode,
     createdAt: bt.createdAt || new Date().toISOString(),
@@ -541,32 +546,28 @@ export const useTicketStore = create(
             ? pageData
             : [];
 
-          if (items.length > 0) {
-            const mapped = items.map(mapBackendTicketToUi);
-            set((state) => {
-              const existingById = new Map(state.tickets.map((t) => [t.id, t]));
-              const mergedBackend = mapped.map((mt) => {
-                const prev = existingById.get(mt.id);
-                if (!prev) return mt;
-                return {
-                  ...prev,
-                  ...mt,
-                  // Preserve locally cached comments/attachments/history until comments API loads
-                  comments: prev.comments?.length ? prev.comments : mt.comments,
-                  attachments: prev.attachments?.length ? prev.attachments : mt.attachments,
-                  history: prev.history?.length ? prev.history : mt.history,
-                  rating: prev.rating ?? mt.rating,
-                  feedback: prev.feedback || mt.feedback,
-                  resolutionReason: prev.resolutionReason || mt.resolutionReason,
-                  solutionText: prev.solutionText || mt.solutionText,
-                };
-              });
-
-              const backendIds = new Set(mergedBackend.map((t) => t.id));
-              const localOnly = state.tickets.filter((t) => !t.backendId && !backendIds.has(t.id));
-              return { tickets: [...mergedBackend, ...localOnly] };
+          const mapped = items.map(mapBackendTicketToUi);
+          set((state) => {
+            const existingById = new Map(state.tickets.map((t) => [t.id, t]));
+            const mergedBackend = mapped.map((mt) => {
+              const prev = existingById.get(mt.id);
+              if (!prev) return mt;
+              return {
+                ...prev,
+                ...mt,
+                comments: prev.comments?.length ? prev.comments : mt.comments,
+                attachments: prev.attachments?.length ? prev.attachments : mt.attachments,
+                history: prev.history?.length ? prev.history : mt.history,
+                rating: prev.rating ?? mt.rating,
+                feedback: prev.feedback || mt.feedback,
+                resolutionReason: prev.resolutionReason || mt.resolutionReason,
+                solutionText: prev.solutionText || mt.solutionText,
+              };
             });
-          }
+
+            // Trong phiên backend thật, chỉ giữ dữ liệu đồng bộ từ PostgreSQL (không trộn seed mock cũ)
+            return { tickets: mergedBackend };
+          });
         } catch (err) {
           console.warn('Could not fetch tickets from backend, using local store:', err?.message);
         } finally {
@@ -647,7 +648,10 @@ export const useTicketStore = create(
               return uiTicket;
             }
           } catch (err) {
-            console.warn('Backend createTicket failed, falling back to local store:', err?.message);
+            if (err?.response) {
+              throw new Error(err.response.data?.message || 'Không thể lưu phiếu lên máy chủ. Vui lòng thử lại.');
+            }
+            console.warn('Backend unreachable, falling back to local store:', err?.message);
           }
         }
 
@@ -781,6 +785,7 @@ export const useTicketStore = create(
       // Cancel ticket by creator before agent acceptance (FR03 / UC03 in Baocao_DA)
       cancelTicket: (ticketId, reason) => {
         const { time, date, iso } = getCurrentTimestamp();
+        const target = get().tickets.find((t) => t.id === ticketId);
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -814,12 +819,17 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        if (target?.backendId && isBackendSession()) {
+          ticketApi.updateTicketStatus(target.backendId, 'CANCELLED', reason || 'Người dùng hủy phiếu').catch(() => {});
+        }
       },
 
       // Assign technician (supports unassigning cleanly when assigneeName is empty)
-      assignTicket: (ticketId, assigneeName) => {
+      assignTicket: (ticketId, assigneeName, assigneeId = null) => {
         const { time, date, iso } = getCurrentTimestamp();
         const cleanAssignee = (assigneeName || '').trim();
+        const target = get().tickets.find((t) => t.id === ticketId);
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -829,6 +839,7 @@ export const useTicketStore = create(
               return {
                 ...ticket,
                 assignee: null,
+                assigneeId: null,
                 assignedTo: null,
                 status: ticket.status === 'ASSIGNED' ? 'NEW' : ticket.status,
                 updatedAt: iso,
@@ -862,6 +873,7 @@ export const useTicketStore = create(
             return {
               ...ticket,
               assignee: cleanAssignee,
+              assigneeId: assigneeId || ticket.assigneeId || null,
               assignedTo: cleanAssignee,
               status: nextStatus,
               updatedAt: iso,
@@ -876,6 +888,9 @@ export const useTicketStore = create(
             title: `Phiếu ${ticketId} đã được phân công cho ${cleanAssignee}`,
             type: 'assigned',
           });
+          if (target?.backendId && assigneeId && isBackendSession()) {
+            ticketApi.assignTicket(target.backendId, Number(assigneeId)).catch(() => {});
+          }
         }
       },
 
@@ -984,6 +999,7 @@ export const useTicketStore = create(
       // Resolve ticket with mandatory cause and solution
       resolveTicket: (ticketId, resolutionReason, solutionText) => {
         const { time, date, iso } = getCurrentTimestamp();
+        const target = get().tickets.find((t) => t.id === ticketId);
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1013,11 +1029,17 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        if (target?.backendId && isBackendSession()) {
+          const note = `Nguyên nhân: ${resolutionReason || 'Đã kiểm tra'}. Giải pháp: ${solutionText || 'Đã khắc phục'}`;
+          ticketApi.updateTicketStatus(target.backendId, 'RESOLVED', note).catch(() => {});
+        }
       },
 
       // Customer Reopen Ticket (Max 2 times, on 3rd escalate to Manager)
       reopenTicket: (ticketId, reason) => {
         const { time, date, iso } = getCurrentTimestamp();
+        const target = get().tickets.find((t) => t.id === ticketId);
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1055,11 +1077,16 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        if (target?.backendId && isBackendSession()) {
+          ticketApi.updateTicketStatus(target.backendId, 'IN_PROGRESS', `Mở lại phiếu: ${reason || ''}`).catch(() => {});
+        }
       },
 
       // Rate ticket and submit CSAT feedback
       rateTicket: (ticketId, rating, feedback) => {
         const { time, date, iso } = getCurrentTimestamp();
+        const target = get().tickets.find((t) => t.id === ticketId);
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1086,6 +1113,12 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        if (target?.backendId && isBackendSession()) {
+          ticketApi
+            .updateTicketStatus(target.backendId, 'CLOSED', `Đánh giá ${rating}/5 sao: ${feedback || 'Hài lòng'}`)
+            .catch(() => {});
+        }
       },
 
       // Reset tickets back to initial seed

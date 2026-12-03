@@ -18,6 +18,10 @@ export const authApi = {
     return await axiosClient.get('/auth/me');
   },
 
+  changePassword: async (oldPassword, newPassword) => {
+    return await axiosClient.post('/auth/change-password', { oldPassword, newPassword });
+  },
+
   logout: async () => {
     return await axiosClient.post('/auth/logout');
   },

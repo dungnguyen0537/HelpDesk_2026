@@ -117,6 +117,22 @@ public class UserServiceImpl implements UserService {
             user.setIsActive(request.getIsActive());
         }
 
+        if (request.getRole() != null) {
+            user.setRole(request.getRole());
+            if (request.getRole() == UserRole.AGENT && agentProfileRepository.findByUserId(user.getId()).isEmpty()) {
+                AgentProfile profile = AgentProfile.builder()
+                        .user(user)
+                        .skills("Hỗ trợ kỹ thuật chung")
+                        .maxActiveTickets(5)
+                        .currentTicketCount(0)
+                        .isAvailable(true)
+                        .ratingAvg(BigDecimal.ZERO)
+                        .build();
+                agentProfileRepository.save(profile);
+                user.setAgentProfile(profile);
+            }
+        }
+
         if (request.getDepartmentId() != null) {
             Department department = departmentRepository.findById(request.getDepartmentId())
                     .orElseThrow(() -> new ResourceNotFoundException("Phòng ban", "id", request.getDepartmentId()));

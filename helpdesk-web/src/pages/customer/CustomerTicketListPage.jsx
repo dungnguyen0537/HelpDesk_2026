@@ -50,22 +50,23 @@ export default function CustomerTicketListPage() {
   const [cancelModalTicket, setCancelModalTicket] = useState(null); // ticket being cancelled
   const [cancelReason, setCancelReason] = useState('');
 
-  // Show ONLY this user's tickets
+  // Show ONLY this user's tickets (strict ownership matching)
   const userTickets = user
     ? allTickets.filter((t) => {
+        if (t.creatorId && user.id && Number(t.creatorId) === Number(user.id)) return true;
         const userEmail = (user.email || '').toLowerCase().trim();
         const userName = (user.fullName || '').toLowerCase().trim();
         const userUsername = (user.username || '').toLowerCase().trim();
 
         const tEmail = (t.creatorEmail || '').toLowerCase().trim();
-        const tCreator = (t.creator || '').toLowerCase().trim();
-        const tRequester = (t.requester || '').toLowerCase().trim();
+        const tCreatorBase = (t.creator || '').split('(')[0].toLowerCase().trim();
+        const tRequesterBase = (t.requester || '').split('(')[0].toLowerCase().trim();
         const tUsername = (t.creatorUsername || '').toLowerCase().trim();
 
         if (userEmail && tEmail && tEmail === userEmail) return true;
         if (userUsername && tUsername && tUsername === userUsername) return true;
-        if (userName && tCreator && tCreator.includes(userName)) return true;
-        if (userName && tRequester && tRequester.includes(userName)) return true;
+        if (userName && tCreatorBase && tCreatorBase === userName) return true;
+        if (userName && tRequesterBase && tRequesterBase === userName) return true;
         return false;
       })
     : [];
@@ -73,7 +74,7 @@ export default function CustomerTicketListPage() {
   const displayTickets = userTickets;
 
   const activeTicketsCount = displayTickets.filter(
-    (t) => t.status !== 'RESOLVED' && t.status !== 'CLOSED'
+    (t) => t.status !== 'RESOLVED' && t.status !== 'CLOSED' && t.status !== 'CANCELLED'
   ).length;
   const resolvedTicketsCount = displayTickets.filter(
     (t) => t.status === 'RESOLVED' || t.status === 'CLOSED'
@@ -82,7 +83,7 @@ export default function CustomerTicketListPage() {
   const filteredTickets = displayTickets.filter((t) => {
     const matchesTab =
       activeTab === 'ALL' ||
-      (activeTab === 'ACTIVE' && t.status !== 'RESOLVED' && t.status !== 'CLOSED') ||
+      (activeTab === 'ACTIVE' && t.status !== 'RESOLVED' && t.status !== 'CLOSED' && t.status !== 'CANCELLED') ||
       (activeTab === 'RESOLVED' && (t.status === 'RESOLVED' || t.status === 'CLOSED'));
 
     const matchesSearch =

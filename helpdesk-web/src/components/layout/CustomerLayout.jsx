@@ -16,17 +16,37 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { useAdminStore } from '../../store/adminStore';
+import { useTicketStore } from '../../store/ticketStore';
 import { formatTimeAgo } from '../../utils/formatters';
 import ChatbotWidget from '../chat/ChatbotWidget';
 
 export default function CustomerLayout() {
   const { user, logout } = useAuthStore();
   const { notifications, markNotificationAsRead, markAllNotificationsAsRead } = useAdminStore();
+  const allTickets = useTicketStore((state) => state.tickets);
   const navigate = useNavigate();
   const location = useLocation();
   const [notifOpen, setNotifOpen] = useState(false);
 
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
+  // Filter notifications so Customer ONLY sees notifications for their own tickets
+  const myTicketIds = new Set(
+    (allTickets || [])
+      .filter((t) => {
+        if (!user) return false;
+        if (t.creatorId && user.id && Number(t.creatorId) === Number(user.id)) return true;
+        const uEmail = (user.email || '').toLowerCase().trim();
+        const uUsername = (user.username || '').toLowerCase().trim();
+        if (uEmail && (t.creatorEmail || '').toLowerCase().trim() === uEmail) return true;
+        if (uUsername && (t.creatorUsername || '').toLowerCase().trim() === uUsername) return true;
+        return false;
+      })
+      .map((t) => t.id)
+  );
+  const visibleNotifications =
+    user?.role === 'CUSTOMER'
+      ? notifications.filter((n) => n.ticketId && myTicketIds.has(n.ticketId))
+      : notifications;
+  const unreadCount = visibleNotifications.filter((n) => !n.isRead).length;
 
   const handleLogout = () => {
     logout();
@@ -154,8 +174,8 @@ export default function CustomerLayout() {
                     )}
                   </div>
                   <div className="max-h-60 overflow-y-auto divide-y divide-slate-50">
-                    {notifications.length > 0 ? (
-                      notifications.map((n) => (
+                    {visibleNotifications.length > 0 ? (
+                      visibleNotifications.map((n) => (
                         <div
                           key={n.id}
                           onClick={() => {
