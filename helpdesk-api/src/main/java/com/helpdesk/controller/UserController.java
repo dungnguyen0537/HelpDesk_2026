@@ -24,6 +24,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 @RestController
 @RequestMapping({"/api/users", "/users"})
 @RequiredArgsConstructor
@@ -38,6 +40,14 @@ public class UserController {
     public ResponseEntity<ApiResponse<Page<UserResponse>>> getAllUsers(
             @PageableDefault(size = 10) Pageable pageable) {
         Page<UserResponse> response = userService.getAllUsers(pageable);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/agents")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
+    @Operation(summary = "Lấy danh sách nhân sự hỗ trợ đang hoạt động (Admin/Manager/Agent)")
+    public ResponseEntity<ApiResponse<List<UserResponse>>> getActiveAgents() {
+        List<UserResponse> response = userService.getActiveAgents();
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -59,7 +69,7 @@ public class UserController {
     }
 
     @PutMapping("/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT', 'CUSTOMER')")
     @Operation(summary = "Cập nhật thông tin người dùng theo ID")
     public ResponseEntity<ApiResponse<UserResponse>> updateUser(
             @PathVariable Long id,

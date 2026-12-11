@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { useTicketStore } from '../../store/ticketStore';
+import { isBackendSession } from '../../api/axiosClient';
 import { TICKET_STATUS, TICKET_PRIORITY } from '../../utils/constants';
 import { formatDate } from '../../utils/formatters';
 
@@ -53,7 +54,9 @@ export default function CustomerTicketListPage() {
   // Show ONLY this user's tickets (strict ownership matching)
   const userTickets = user
     ? allTickets.filter((t) => {
-        if (t.creatorId && user.id && Number(t.creatorId) === Number(user.id)) return true;
+        if (t.creatorId && user.id && (!isBackendSession() || t.backendId) && Number(t.creatorId) === Number(user.id)) {
+          return true;
+        }
         const userEmail = (user.email || '').toLowerCase().trim();
         const userName = (user.fullName || '').toLowerCase().trim();
         const userUsername = (user.username || '').toLowerCase().trim();
@@ -86,10 +89,11 @@ export default function CustomerTicketListPage() {
       (activeTab === 'ACTIVE' && t.status !== 'RESOLVED' && t.status !== 'CLOSED' && t.status !== 'CANCELLED') ||
       (activeTab === 'RESOLVED' && (t.status === 'RESOLVED' || t.status === 'CLOSED'));
 
+    const qLower = searchTerm.toLowerCase();
     const matchesSearch =
-      t.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (t.category && t.category.toLowerCase().includes(searchTerm.toLowerCase()));
+      (t.title || '').toLowerCase().includes(qLower) ||
+      String(t.id || '').toLowerCase().includes(qLower) ||
+      (t.category || '').toLowerCase().includes(qLower);
 
     return matchesTab && matchesSearch;
   });
@@ -119,6 +123,7 @@ export default function CustomerTicketListPage() {
         {/* Tab Filters */}
         <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
           <button
+            type="button"
             onClick={() => setActiveTab('ALL')}
             className={`px-3 py-1.5 rounded-lg transition-all ${
               activeTab === 'ALL'
@@ -129,6 +134,7 @@ export default function CustomerTicketListPage() {
             Tất cả ({displayTickets.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('ACTIVE')}
             className={`px-3 py-1.5 rounded-lg transition-all ${
               activeTab === 'ACTIVE'
@@ -139,6 +145,7 @@ export default function CustomerTicketListPage() {
             Đang xử lý ({activeTicketsCount})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('RESOLVED')}
             className={`px-3 py-1.5 rounded-lg transition-all ${
               activeTab === 'RESOLVED'
@@ -172,7 +179,7 @@ export default function CustomerTicketListPage() {
               color: 'bg-slate-100 text-slate-700 border-slate-300',
             };
             const assignedName = ticket.assignedTo || ticket.assignee || 'Đang chờ phân công';
-            const commentsNum = ticket.comments?.length || 0;
+            const commentsNum = ticket.comments?.filter((c) => !c.isInternal).length || 0;
             const notice = ticket.slaNotice || ticket.slaResolution || 'Cam kết hỗ trợ theo SLA';
 
             return (

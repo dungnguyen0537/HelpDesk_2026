@@ -5,6 +5,10 @@ export const userApi = {
     return await axiosClient.get('/users', { params });
   },
 
+  getAgents: async () => {
+    return await axiosClient.get('/users/agents');
+  },
+
   createUser: async (userData) => {
     return await axiosClient.post('/users', userData);
   },

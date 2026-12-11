@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -8,7 +8,9 @@ import {
   User,
   Paperclip,
   CheckCircle,
+  CheckCircle2,
   AlertTriangle,
+  AlertCircle,
   History,
   ShieldAlert,
   RotateCcw,
@@ -18,6 +20,8 @@ import {
   Download,
   FileText,
   Star,
+  BookOpen,
+  Check,
 } from 'lucide-react';
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
@@ -25,8 +29,49 @@ import Badge from '../components/common/Badge';
 import { useTicketStore } from '../store/ticketStore';
 import { useAuthStore } from '../store/authStore';
 import { useUserStore } from '../store/userStore';
+import { useKnowledgeStore } from '../store/knowledgeStore';
+import { ticketApi } from '../api/ticketApi';
+import { isBackendSession } from '../api/axiosClient';
 import { TICKET_STATUS, TICKET_PRIORITY } from '../utils/constants';
 import { formatDate } from '../utils/formatters';
+
+const LIFECYCLE_STEPS = [
+  { key: 'NEW', label: 'Mới tiếp nhận', subtitle: 'Khởi tạo yêu cầu' },
+  { key: 'ASSIGNED', label: 'Đã phân công', subtitle: 'Điều phối kỹ thuật' },
+  { key: 'IN_PROGRESS', label: 'Đang xử lý', subtitle: 'Khắc phục sự cố' },
+  { key: 'RESOLVED', label: 'Đã giải quyết', subtitle: 'Chờ nghiệm thu' },
+  { key: 'CLOSED', label: 'Đã đóng', subtitle: 'Hoàn tất & CSAT' },
+];
+
+const STAFF_CANNED_RESPONSES = [
+  {
+    id: 'ack',
+    label: 'Đã tiếp nhận & đang kiểm tra',
+    content:
+      'Chào bạn, bộ phận Hỗ trợ Kỹ thuật IT đã tiếp nhận yêu cầu và đang tiến hành kiểm tra nguyên nhân sự cố. Chúng tôi sẽ cập nhật tiến độ xử lý trong thời gian sớm nhất.',
+  },
+  {
+    id: 'need_info',
+    label: 'Yêu cầu bổ sung ảnh chụp/log',
+    content:
+      'Chào bạn, để xác định chính xác nguyên nhân sự cố, vui lòng cung cấp thêm ảnh chụp màn hình thông báo lỗi hoặc mã thiết bị và vị trí làm việc hiện tại giúp kỹ thuật viên.',
+  },
+  {
+    id: 'recheck',
+    label: 'Hướng dẫn kiểm tra lại thiết bị',
+    content:
+      'Chào bạn, đội ngũ kỹ thuật đã cấu hình và đồng bộ lại dịch vụ từ xa. Vui lòng khởi động lại ứng dụng hoặc thiết bị và kiểm tra xem đã hoạt động bình thường chưa.',
+  },
+  {
+    id: 'resolved',
+    label: 'Thông báo đã khắc phục xong',
+    content:
+      'Chào bạn, sự cố đã được khắc phục hoàn tất và kiểm tra vận hành ổn định. Vui lòng nghiệm thu kết quả và bấm Xác nhận đóng phiếu nếu bạn đã hài lòng với giải pháp.',
+  },
+];
+
+const MAX_COMMENT_ATTACHMENTS = 3;
+const MAX_COMMENT_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export default function TicketDetailPage() {
   const { id } = useParams();
@@ -54,26 +99,73 @@ export default function TicketDetailPage() {
   }, [id, fetchTickets, fetchTicketComments]);
   const { user } = useAuthStore();
   const allUsers = useUserStore((state) => state.users);
+  const { categories: kbCategories, addArticle: addKbArticle } = useKnowledgeStore();
 
   const isStaff = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'AGENT';
 
-  // Dynamic list of active technicians and managers from userStore
-  const dynamicTechnicians = allUsers
-    .filter((u) => u.isActive && (u.role === 'AGENT' || u.role === 'MANAGER' || u.role === 'ADMIN'))
-    .map((u) => ({
-      id: u.backendId || u.id,
-      value: u.fullName,
-      label: `${u.fullName} (${u.role === 'ADMIN' ? 'Admin' : u.role === 'MANAGER' ? 'Quản Lý' : 'Kỹ Thuật'})`,
-    }));
+  const [backendAgents, setBackendAgents] = useState([]);
+
+  useEffect(() => {
+    if (isStaff && isBackendSession()) {
+      ticketApi
+        .getAgents()
+        .then((res) => {
+          const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+          if (list.length > 0) {
+            setBackendAgents(list);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [isStaff]);
+
+  // Dynamic list of active technicians and managers from backend /users/agents or userStore
+  const sourceStaffUsers =
+    backendAgents.length > 0
+      ? backendAgents.filter((u) => u.isActive !== false)
+      : allUsers.filter(
+          (u) => u.isActive && (u.role === 'AGENT' || u.role === 'MANAGER' || u.role === 'ADMIN')
+        );
+
+  const dynamicTechnicians = sourceStaffUsers.map((u) => ({
+    id: u.backendId || u.id,
+    value: u.fullName,
+    label: `${u.fullName} (${u.role === 'ADMIN' ? 'Admin' : u.role === 'MANAGER' ? 'Quản Lý' : 'Kỹ Thuật'})`,
+  }));
 
   const [activeCommentTab, setActiveCommentTab] = useState('PUBLIC'); // 'PUBLIC' or 'INTERNAL'
+
+  useEffect(() => {
+    if (!isStaff) {
+      setActiveCommentTab('PUBLIC');
+    }
+  }, [isStaff]);
   const [commentText, setCommentText] = useState('');
+  const [commentAttachments, setCommentAttachments] = useState([]);
+  const [commentFileError, setCommentFileError] = useState('');
+  const commentFileInputRef = useRef(null);
+
   const [previewModal, setPreviewModal] = useState(null); // { url, name }
   const [showResolveModal, setShowResolveModal] = useState(false);
   const [resolveForm, setResolveForm] = useState({
     reason: '',
     solution: '',
   });
+
+  // Promote Resolution to Knowledge Base Modal & Toast State
+  const [showPromoteKbModal, setShowPromoteKbModal] = useState(false);
+  const [kbForm, setKbForm] = useState({
+    title: '',
+    category: 'VPN_NET',
+    summary: '',
+    content: '',
+  });
+  const [kbToast, setKbToast] = useState(null); // { message, articleId }
+
+  useEffect(() => {
+    setCommentAttachments([]);
+    setCommentFileError('');
+  }, [id]);
 
   // Customer Modals State
   const [showRatingModal, setShowRatingModal] = useState(false);
@@ -93,7 +185,14 @@ export default function TicketDetailPage() {
   const isTicketOwner = (() => {
     if (!ticket || !user) return false;
     if (isStaff) return true;
-    if (ticket.creatorId && user.id && Number(ticket.creatorId) === Number(user.id)) return true;
+    if (
+      ticket.creatorId &&
+      user.id &&
+      (!isBackendSession() || ticket.backendId) &&
+      Number(ticket.creatorId) === Number(user.id)
+    ) {
+      return true;
+    }
     const userEmail = (user.email || '').toLowerCase().trim();
     const userName = (user.fullName || '').toLowerCase().trim();
     const userUsername = (user.username || '').toLowerCase().trim();
@@ -167,10 +266,94 @@ export default function TicketDetailPage() {
     assignTicket(ticket.id, newAssignee, matchedTech?.id || null);
   };
 
+  const handleInsertCannedResponse = (tplContent) => {
+    setCommentText((prev) => {
+      const base = prev.trim();
+      const combined = base ? `${base}\n${tplContent}` : tplContent;
+      return combined.slice(0, 1000);
+    });
+  };
+
+  const handleCommentFileChange = (e) => {
+    const selectedFiles = e.target.files;
+    if (!selectedFiles || selectedFiles.length === 0) return;
+
+    setCommentFileError('');
+    const fileArray = Array.from(selectedFiles);
+
+    if (commentAttachments.length + fileArray.length > MAX_COMMENT_ATTACHMENTS) {
+      setCommentFileError(`Mỗi phản hồi chỉ được đính kèm tối đa ${MAX_COMMENT_ATTACHMENTS} tệp hoặc hình ảnh.`);
+      e.target.value = '';
+      return;
+    }
+
+    const validFiles = [];
+    for (const file of fileArray) {
+      if (file.size > MAX_COMMENT_ATTACHMENT_BYTES) {
+        setCommentFileError(`Tệp "${file.name}" vượt quá dung lượng tối đa 10 MB.`);
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    validFiles.forEach((file) => {
+      const sizeStr =
+        file.size < 1024 * 1024
+          ? `${Math.max(1, Math.round(file.size / 1024))} KB`
+          : `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+      const isImage =
+        (file.type && file.type.startsWith('image/')) ||
+        /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name);
+
+      // Read images and files <= 2MB as DataURL for persistent preview/download; larger files use ObjectURL
+      if (isImage || file.size <= 2 * 1024 * 1024) {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          setCommentAttachments((prev) => {
+            if (prev.length >= MAX_COMMENT_ATTACHMENTS) return prev;
+            return [
+              ...prev,
+              {
+                name: file.name,
+                size: sizeStr,
+                type: file.type || 'application/octet-stream',
+                dataUrl: ev.target?.result || '',
+                isImage,
+              },
+            ];
+          });
+        };
+        reader.readAsDataURL(file);
+      } else {
+        const blobUrl = URL.createObjectURL(file);
+        setCommentAttachments((prev) => {
+          if (prev.length >= MAX_COMMENT_ATTACHMENTS) return prev;
+          return [
+            ...prev,
+            {
+              name: file.name,
+              size: sizeStr,
+              type: file.type || 'application/octet-stream',
+              blobUrl,
+              isImage: false,
+            },
+          ];
+        });
+      }
+    });
+
+    e.target.value = '';
+  };
+
+  const handleRemoveCommentAttachment = (idx) => {
+    setCommentAttachments((prev) => prev.filter((_, i) => i !== idx));
+    setCommentFileError('');
+  };
+
   const handleSendComment = (e) => {
     e.preventDefault();
     const trimmed = commentText.trim();
-    if (!trimmed || trimmed.length > 1000) return;
+    if ((!trimmed && commentAttachments.length === 0) || trimmed.length > 1000) return;
     if (ticket.status === 'CLOSED' || ticket.status === 'CANCELLED') return;
 
     const authorName = user ? `${user.fullName}` : 'Bạn (Quản Trị / Kỹ Thuật)';
@@ -181,18 +364,132 @@ export default function TicketDetailPage() {
       role: authorRole,
       content: trimmed,
       isInternal: isStaff && activeCommentTab === 'INTERNAL',
+      attachments: commentAttachments,
     });
 
     setCommentText('');
+    setCommentAttachments([]);
+    setCommentFileError('');
   };
 
+  const inferKbCategory = () => {
+    const haystack = `${ticket.category || ''} ${ticket.department || ''} ${ticket.title || ''}`.toLowerCase();
+    if (/(mạng|wifi|wi-fi|vpn|switch|lan|internet)/.test(haystack)) return 'VPN_NET';
+    if (/(máy in|in ấn|phần cứng|thiết bị|màn hình|kẹt giấy)/.test(haystack)) return 'PRINTER_HW';
+    if (/(tài khoản|mật khẩu|phân quyền|2fa|bảo mật|đăng nhập)/.test(haystack)) return 'AUTH_SEC';
+    if (kbCategories.some((c) => c.id === 'OFFICE_MAIL')) return 'OFFICE_MAIL';
+    return kbCategories[0]?.id || 'VPN_NET';
+  };
+
+  const handleOpenPromoteKbModal = () => {
+    const publicStaffReplies = (ticket.comments || []).filter(
+      (c) => !c.isInternal && c.role !== 'CUSTOMER' && c.content
+    );
+    const fallbackSolution =
+      publicStaffReplies.length > 0
+        ? publicStaffReplies[publicStaffReplies.length - 1].content
+        : 'Đã kiểm tra cấu hình kỹ thuật và khôi phục trạng thái vận hành ổn định.';
+
+    const causeText =
+      ticket.resolutionReason ||
+      'Phát sinh lỗi cấu hình hoặc kết nối trong quá trình vận hành thiết bị / hệ thống của người dùng.';
+    const solutionContent = ticket.solutionText || fallbackSolution;
+    const rawSummary = `${solutionContent}`.replace(/\s+/g, ' ').trim();
+
+    setKbForm({
+      title: `Hướng dẫn xử lý: ${ticket.title}`,
+      category: inferKbCategory(),
+      summary: rawSummary.length > 150 ? `${rawSummary.slice(0, 147)}...` : rawSummary,
+      content: [
+        '### 1. Triệu chứng & Phạm vi ghi nhận',
+        `- **Mã phiếu tham chiếu**: \`${ticket.id}\``,
+        `- **Danh mục kỹ thuật**: ${ticket.category || 'Hỗ trợ kỹ thuật'} (${ticket.department || 'IT Operations'})`,
+        `- **Mô tả sự cố**: ${ticket.description || ticket.title}`,
+        '',
+        '### 2. Nguyên nhân gốc (Root Cause)',
+        causeText,
+        '',
+        '### 3. Quy trình & Giải pháp khắc phục',
+        solutionContent,
+      ].join('\n'),
+    });
+    setShowPromoteKbModal(true);
+  };
+
+  const handleConfirmPromoteKb = (e) => {
+    e.preventDefault();
+    if (!kbForm.title.trim() || !kbForm.content.trim()) return;
+
+    const created = addKbArticle({
+      title: kbForm.title.trim(),
+      category: kbForm.category,
+      summary: kbForm.summary.trim(),
+      content: kbForm.content.trim(),
+      author: user?.fullName || ticket.assignee || 'Kỹ Thuật Viên IT',
+    });
+
+    setShowPromoteKbModal(false);
+    setKbToast({
+      message: `Đã xuất bản vào Cơ sở tri thức: "${created.title}"`,
+      articleId: created.id,
+    });
+    setTimeout(() => {
+      setKbToast((prev) => (prev?.articleId === created.id ? null : prev));
+    }, 6000);
+  };
+
+  const canPromoteToKb =
+    isStaff && (Boolean(ticket.solutionText) || ticket.status === 'RESOLVED' || ticket.status === 'CLOSED');
+
+  // Lifecycle Stepper Progress Calculation
+  const isWaitingUser = ticket.status === 'WAITING_USER' || ticket.status === 'PENDING';
+  const isCancelled = ticket.status === 'CANCELLED';
+  const currentStepIndex = (() => {
+    if (ticket.status === 'CLOSED') return 4;
+    if (ticket.status === 'RESOLVED') return 3;
+    if (ticket.status === 'IN_PROGRESS' || isWaitingUser) return 2;
+    if (ticket.status === 'ASSIGNED') return 1;
+    if (isCancelled) return ticket.assignee ? 1 : 0;
+    return 0;
+  })();
+
   const visibleComments = (ticket.comments || []).filter((cmt) => {
-    if (activeCommentTab === 'INTERNAL') return true; // Show all or internal
-    return !cmt.isInternal; // Public view hides internal comments
+    if (!isStaff) return !cmt.isInternal; // Customer NEVER sees internal notes
+    if (activeCommentTab === 'INTERNAL') return true;
+    return !cmt.isInternal;
   });
+
+  const visibleHistory = (ticket.history || []).filter(
+    (h) =>
+      isStaff ||
+      (!h.isInternal && !String(h.content || '').toLowerCase().includes('ghi chú nội bộ'))
+  );
 
   return (
     <div className="space-y-6">
+      {/* Toast Notification for Knowledge Base Promotion */}
+      {kbToast && (
+        <div className="fixed top-5 right-5 z-50 flex items-center space-x-3 px-4 py-3 rounded-2xl bg-slate-900 text-white shadow-2xl border border-slate-700 text-xs">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+          <span className="font-medium max-w-xs sm:max-w-md truncate">{kbToast.message}</span>
+          <button
+            type="button"
+            onClick={() => navigate(`/knowledge-base?article=${kbToast.articleId}`)}
+            className="px-2.5 py-1 rounded-lg bg-primary-600 hover:bg-primary-500 text-white font-semibold transition-colors flex-shrink-0 cursor-pointer"
+          >
+            Xem bài viết
+          </button>
+          <button
+            type="button"
+            onClick={() => setKbToast(null)}
+            className="p-1 rounded-lg text-slate-400 hover:text-white transition-colors cursor-pointer"
+            title="Đóng thông báo"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Top Banner & Quick Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center space-x-3">
@@ -275,6 +572,19 @@ export default function TicketDetailPage() {
                 </Button>
               ) : null}
 
+              {canPromoteToKb && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleOpenPromoteKbModal}
+                  className="text-primary-700 hover:bg-primary-50 border-primary-300"
+                  title="Chuyển đổi nguyên nhân và giải pháp của phiếu này thành cẩm nang tri thức"
+                >
+                  <BookOpen className="w-4 h-4 mr-1 text-primary-600" />
+                  Lưu Giải Pháp Vào Cơ Sở Tri Thức
+                </Button>
+              )}
+
               {(ticket.status === 'NEW' || ticket.status === 'ASSIGNED') && (
                 <Button
                   variant="danger"
@@ -350,10 +660,129 @@ export default function TicketDetailPage() {
         </div>
       </div>
 
+      {/* Visual Ticket Lifecycle Stepper */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-100">
+          <div>
+            <span className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+              Tiến Trình Vòng Đời Phiếu Hỗ Trợ
+            </span>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Theo dõi trực quan các giai đoạn tiếp nhận, xử lý kỹ thuật và nghiệm thu dịch vụ
+            </p>
+          </div>
+          <div>
+            {isWaitingUser ? (
+              <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-bold bg-purple-50 text-purple-700 border border-purple-300">
+                <Clock className="w-3.5 h-3.5 text-purple-600" />
+                <span>Tạm dừng SLA — Chờ phản hồi người dùng</span>
+              </span>
+            ) : isCancelled ? (
+              <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-300">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                <span>Trạng thái đặc biệt: Đã hủy yêu cầu</span>
+              </span>
+            ) : ticket.status === 'CLOSED' ? (
+              <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-300">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Đã đóng phiếu hoàn tất (Bước 5/5)</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-bold bg-primary-50 text-primary-700 border border-primary-200">
+                <CheckCircle className="w-3.5 h-3.5 text-primary-600" />
+                <span>
+                  Giai đoạn {currentStepIndex + 1}/5: {LIFECYCLE_STEPS[currentStepIndex]?.label}
+                </span>
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 sm:gap-2">
+          {LIFECYCLE_STEPS.map((step, idx) => {
+            const isCompleted =
+              !isCancelled && (idx < currentStepIndex || ticket.status === 'CLOSED');
+            const isPassedBeforeCancel = isCancelled && idx < currentStepIndex;
+            const isCurrent = idx === currentStepIndex;
+
+            let circleClasses = 'bg-slate-100 text-slate-400 border-slate-200';
+            let labelClasses = 'text-slate-400';
+            let subLabel = step.subtitle;
+
+            if (isCompleted || isPassedBeforeCancel) {
+              circleClasses = 'bg-emerald-600 text-white border-emerald-600 shadow-xs';
+              labelClasses = 'text-slate-900';
+            } else if (isCurrent) {
+              if (isCancelled) {
+                circleClasses = 'bg-rose-50 text-rose-600 border-rose-400 ring-4 ring-rose-100';
+                labelClasses = 'text-rose-700';
+                subLabel = 'Đã hủy yêu cầu';
+              } else if (isWaitingUser) {
+                circleClasses = 'bg-purple-50 text-purple-700 border-purple-400 ring-4 ring-purple-100';
+                labelClasses = 'text-purple-800';
+                subLabel = 'Tạm dừng — Chờ phản hồi';
+              } else if (ticket.status === 'RESOLVED') {
+                circleClasses = 'bg-emerald-50 text-emerald-700 border-emerald-500 ring-4 ring-emerald-100';
+                labelClasses = 'text-emerald-800';
+              } else {
+                circleClasses = 'bg-primary-600 text-white border-primary-600 ring-4 ring-primary-100';
+                labelClasses = 'text-primary-700';
+              }
+            }
+
+            return (
+              <div key={step.key} className="relative flex sm:flex-col items-center sm:text-center gap-3 sm:gap-1.5">
+                {idx < LIFECYCLE_STEPS.length - 1 && (
+                  <div
+                    className={`hidden sm:block absolute top-4 left-1/2 w-full h-0.5 ${
+                      idx < currentStepIndex && !isCancelled
+                        ? 'bg-emerald-500'
+                        : isPassedBeforeCancel
+                        ? 'bg-rose-300'
+                        : 'bg-slate-200'
+                    }`}
+                  />
+                )}
+                <div
+                  className={`relative z-10 w-8 h-8 rounded-full border-2 flex items-center justify-center text-xs font-bold flex-shrink-0 transition-all ${circleClasses}`}
+                >
+                  {isCompleted || isPassedBeforeCancel ? (
+                    <Check className="w-4 h-4" />
+                  ) : isCurrent && isCancelled ? (
+                    <X className="w-4 h-4" />
+                  ) : isCurrent && isWaitingUser ? (
+                    <Clock className="w-4 h-4" />
+                  ) : (
+                    <span>{idx + 1}</span>
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className={`text-xs font-bold leading-tight ${labelClasses}`}>{step.label}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 truncate">{subLabel}</div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Main Grid: Left 70% conversation, Right 30% metadata */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column: Description & Comments */}
         <div className="lg:col-span-2 space-y-6">
+          {/* Manager P1 Escalation Banner on >= 3rd Reopen */}
+          {ticket.isEscalatedToManager && (
+            <div className="bg-rose-50 border border-rose-300 rounded-2xl p-4.5 space-y-1.5 text-rose-900 shadow-2xs">
+              <div className="flex items-center space-x-2 font-bold text-xs uppercase tracking-wider text-rose-800">
+                <ShieldAlert className="w-4 h-4 text-rose-600 flex-shrink-0" />
+                <span>Cảnh Báo Leo Thang Quản Lý (P1 - Khẩn Cấp)</span>
+              </div>
+              <p className="text-xs text-rose-800 leading-relaxed">
+                Phiếu hỗ trợ đã được mở lại lần thứ <strong>{ticket.reopenCount || 3}</strong> (vượt ngưỡng 2 lần tiêu chuẩn). Hệ thống đã tự động nâng độ ưu tiên lên <strong>Khẩn cấp (P1 - URGENT)</strong> và chuyển thông báo cho Quản lý bộ phận trực tiếp giám sát xử lý.
+              </p>
+            </div>
+          )}
+
           {/* Waiting User Action Banner (ITSM Step 5) */}
           {ticket.status === 'WAITING_USER' && (
             <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4.5 space-y-2 text-amber-900 shadow-2xs">
@@ -380,19 +809,33 @@ export default function TicketDetailPage() {
             </div>
           )}
 
-          {/* Resolution Summary Card if resolved */}
-          {(ticket.resolutionReason || ticket.solutionText) && (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4.5 space-y-2">
-              <div className="flex items-center space-x-2 text-emerald-800 font-bold text-xs uppercase tracking-wider">
-                <CheckCircle className="w-4 h-4 text-emerald-600" />
-                <span>Ghi Nhận Kết Quả Xử Lý & Giải Pháp (ITSM Step 6)</span>
+          {/* Resolution Summary Card if resolved or closed */}
+          {(ticket.resolutionReason || ticket.solutionText || ticket.status === 'RESOLVED' || ticket.status === 'CLOSED') && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4.5 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center space-x-2 text-emerald-800 font-bold text-xs uppercase tracking-wider">
+                  <CheckCircle className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                  <span>Ghi Nhận Kết Quả Xử Lý & Giải Pháp (ITSM Step 6)</span>
+                </div>
+                {canPromoteToKb && (
+                  <button
+                    type="button"
+                    onClick={handleOpenPromoteKbModal}
+                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white text-emerald-800 border border-emerald-300 hover:bg-emerald-100 transition-colors self-start sm:self-auto cursor-pointer shadow-2xs"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Lưu Giải Pháp Vào Cơ Sở Tri Thức</span>
+                  </button>
+                )}
               </div>
               <div className="text-xs space-y-1 text-slate-700 pt-1">
                 <div>
-                  <strong className="text-slate-900">Nguyên nhân sự cố:</strong> {ticket.resolutionReason}
+                  <strong className="text-slate-900">Nguyên nhân sự cố:</strong>{' '}
+                  {ticket.resolutionReason || 'Đã kiểm tra và xác định nguyên nhân kỹ thuật.'}
                 </div>
                 <div>
-                  <strong className="text-slate-900">Giải pháp khắc phục:</strong> {ticket.solutionText}
+                  <strong className="text-slate-900">Giải pháp khắc phục:</strong>{' '}
+                  {ticket.solutionText || 'Đã hoàn tất xử lý và khôi phục dịch vụ ổn định cho người dùng.'}
                 </div>
               </div>
             </div>
@@ -529,6 +972,69 @@ export default function TicketDetailPage() {
                       <span className="text-[10px] text-slate-400">{cmt.time}</span>
                     </div>
                     <p className="text-xs leading-relaxed whitespace-pre-line">{cmt.content}</p>
+
+                    {/* Comment Attachments (UC05 / FR05) */}
+                    {Array.isArray(cmt.attachments) && cmt.attachments.length > 0 && (
+                      <div className="mt-3 pt-2.5 border-t border-slate-200/70 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {cmt.attachments.map((att, attIdx) => {
+                          const previewUrl = att.dataUrl || att.blobUrl || '';
+                          const isImg =
+                            att.isImage ||
+                            (previewUrl && previewUrl.startsWith('data:image')) ||
+                            (att.name && /\.(png|jpe?g|gif|webp|bmp)$/i.test(att.name));
+                          const downloadHref =
+                            previewUrl ||
+                            `data:text/plain;charset=utf-8,${encodeURIComponent(
+                              `Tệp đính kèm phản hồi: ${att.name}`
+                            )}`;
+
+                          return (
+                            <div
+                              key={`${cmt.id}-att-${attIdx}`}
+                              className="flex items-center space-x-2.5 p-2 rounded-xl border border-slate-200 bg-slate-50/80 hover:bg-white transition-colors text-xs"
+                            >
+                              {isImg && previewUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewModal({ url: previewUrl, name: att.name })}
+                                  className="relative w-11 h-11 rounded-lg overflow-hidden border border-slate-200 flex-shrink-0 group/cmtimg cursor-pointer"
+                                  title="Bấm để phóng to hình ảnh"
+                                >
+                                  <img
+                                    src={previewUrl}
+                                    alt={att.name}
+                                    className="w-full h-full object-cover group-hover/cmtimg:scale-105 transition-transform"
+                                  />
+                                  <span className="absolute inset-0 bg-slate-900/35 opacity-0 group-hover/cmtimg:opacity-100 flex items-center justify-center transition-opacity text-white">
+                                    <Eye className="w-3.5 h-3.5" />
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="w-11 h-11 rounded-lg bg-primary-100/70 text-primary-600 flex items-center justify-center flex-shrink-0">
+                                  <FileText className="w-4 h-4" />
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <span className="font-semibold text-slate-800 block truncate" title={att.name}>
+                                  {att.name}
+                                </span>
+                                <div className="flex items-center space-x-2 mt-0.5">
+                                  <span className="text-[10px] text-slate-400">{att.size || 'Tệp đính kèm'}</span>
+                                  <a
+                                    href={downloadHref}
+                                    download={att.name}
+                                    className="text-[10px] text-primary-600 hover:underline font-semibold inline-flex items-center"
+                                  >
+                                    <Download className="w-2.5 h-2.5 mr-0.5" />
+                                    Tải về
+                                  </a>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 ))
               ) : (
@@ -544,7 +1050,26 @@ export default function TicketDetailPage() {
                 Phiếu đã {ticket.status === 'CLOSED' ? 'đóng hoàn tất' : 'bị hủy'} — không thể gửi thêm trao đổi mới.
               </div>
             ) : (
-              <form onSubmit={handleSendComment} className="p-4 border-t border-slate-200 bg-slate-50/50">
+              <form onSubmit={handleSendComment} className="p-4 border-t border-slate-200 bg-slate-50/50 space-y-2.5">
+                {/* Staff Canned Responses (Mẫu phản hồi nhanh) */}
+                {isStaff && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-500 mr-1">
+                      Mẫu phản hồi nhanh:
+                    </span>
+                    {STAFF_CANNED_RESPONSES.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => handleInsertCannedResponse(tpl.content)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white border border-slate-200 text-slate-700 hover:border-primary-400 hover:bg-primary-50 hover:text-primary-700 transition-colors cursor-pointer"
+                      >
+                        + {tpl.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <textarea
                   rows={3}
                   maxLength={1000}
@@ -559,20 +1084,83 @@ export default function TicketDetailPage() {
                   onChange={(e) => setCommentText(e.target.value)}
                   className="w-full p-3 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
                 />
-                <div className="flex items-center justify-between mt-2.5">
-                  <span className="text-[11px] text-slate-400">
-                    {isStaff
-                      ? activeCommentTab === 'INTERNAL'
-                        ? 'Ghi chú nội bộ (Khách hàng không nhìn thấy nội dung này)'
-                        : 'Tin nhắn công khai gửi đến khách hàng'
-                      : 'Tin nhắn này sẽ được gửi trực tiếp đến kỹ thuật viên phụ trách'}{' '}
-                    ({commentText.length}/1000)
-                  </span>
+
+                {/* Comment Attachment Error */}
+                {commentFileError && (
+                  <div className="flex items-center space-x-1.5 text-xs text-rose-600 font-medium">
+                    <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span>{commentFileError}</span>
+                  </div>
+                )}
+
+                {/* Staged Comment Attachments Preview */}
+                {commentAttachments.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {commentAttachments.map((att, idx) => (
+                      <div
+                        key={`${att.name}-${idx}`}
+                        className="inline-flex items-center space-x-2 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
+                      >
+                        {att.isImage && att.dataUrl ? (
+                          <img
+                            src={att.dataUrl}
+                            alt={att.name}
+                            className="w-6 h-6 rounded object-cover border border-slate-200"
+                          />
+                        ) : (
+                          <FileText className="w-4 h-4 text-primary-600 flex-shrink-0" />
+                        )}
+                        <span className="font-medium text-slate-700 max-w-[160px] truncate" title={att.name}>
+                          {att.name}
+                        </span>
+                        <span className="text-[10px] text-slate-400">({att.size})</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCommentAttachment(idx)}
+                          className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                          title="Gỡ tệp đính kèm"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input
+                      ref={commentFileInputRef}
+                      type="file"
+                      multiple
+                      accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.log,.zip,.csv"
+                      onChange={handleCommentFileChange}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => commentFileInputRef.current?.click()}
+                      disabled={commentAttachments.length >= MAX_COMMENT_ATTACHMENTS}
+                      className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      title="Đính kèm tối đa 3 tệp hoặc hình ảnh (mỗi tệp tối đa 10 MB)"
+                    >
+                      <Paperclip className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Đính kèm tệp/ảnh ({commentAttachments.length}/{MAX_COMMENT_ATTACHMENTS})</span>
+                    </button>
+                    <span className="text-[11px] text-slate-400">
+                      {isStaff
+                        ? activeCommentTab === 'INTERNAL'
+                          ? 'Ghi chú nội bộ (Khách hàng không nhìn thấy nội dung này)'
+                          : 'Tin nhắn công khai gửi đến khách hàng'
+                        : 'Tin nhắn gửi trực tiếp đến kỹ thuật viên phụ trách'}{' '}
+                      ({commentText.length}/1000)
+                    </span>
+                  </div>
                   <Button
                     type="submit"
                     size="sm"
                     variant={isStaff && activeCommentTab === 'INTERNAL' ? 'secondary' : 'primary'}
-                    disabled={!commentText.trim()}
+                    disabled={!commentText.trim() && commentAttachments.length === 0}
                   >
                     <Send className="w-3.5 h-3.5 mr-1" />
                     Gửi phản hồi
@@ -745,8 +1333,8 @@ export default function TicketDetailPage() {
           {/* Timeline History */}
           <Card title="Nhật Ký Kiểm Toán (Audit)">
             <div className="space-y-3 text-[11px] text-slate-600">
-              {ticket.history && ticket.history.length > 0 ? (
-                ticket.history.map((h, idx) => (
+              {visibleHistory.length > 0 ? (
+                visibleHistory.map((h, idx) => (
                   <div key={h.id || idx} className="flex items-start space-x-2">
                     <div
                       className={`w-1.5 h-1.5 rounded-full mt-1.5 flex-shrink-0 ${
@@ -1030,6 +1618,22 @@ export default function TicketDetailPage() {
                 Nếu sự cố vẫn chưa được xử lý dứt điểm hoặc phát sinh lại, bạn có thể yêu cầu kỹ thuật viên tiếp tục hỗ trợ.
               </p>
 
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                <div className="font-bold flex items-center space-x-1.5 text-amber-800">
+                  <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+                  <span>Quy định mở lại phiếu (ITSM Step 7):</span>
+                </div>
+                <p>
+                  Mỗi phiếu được mở lại tối đa <strong>2 lần</strong> tiêu chuẩn. Lần mở lại hiện tại:{' '}
+                  <strong>{(ticket.reopenCount || 0) + 1}/2</strong>.
+                </p>
+                {(ticket.reopenCount || 0) >= 2 && (
+                  <p className="text-rose-700 font-bold pt-1">
+                    Lưu ý: Mở lại lần thứ 3 sẽ tự động nâng mức Khẩn cấp (P1) và chuyển cảnh báo thẳng lên Quản lý bộ phận!
+                  </p>
+                )}
+              </div>
+
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
                   Lý do chưa khắc phục <span className="text-rose-500">*</span>:
@@ -1056,6 +1660,7 @@ export default function TicketDetailPage() {
                   type="button"
                   variant="danger"
                   size="sm"
+                  disabled={!reopenReason.trim()}
                   onClick={() => {
                     if (!reopenReason.trim()) return;
                     reopenTicket(ticket.id, reopenReason.trim());
@@ -1138,6 +1743,114 @@ export default function TicketDetailPage() {
                 </Button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Lưu Giải Pháp Vào Cơ Sở Tri Thức (Promote Resolution to KB) */}
+      {showPromoteKbModal && (
+        <div
+          onClick={() => setShowPromoteKbModal(false)}
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl bg-white rounded-3xl p-6 shadow-2xl border border-slate-200 space-y-5 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center space-x-2.5">
+                <div className="p-2 rounded-xl bg-primary-50 text-primary-600">
+                  <BookOpen className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">
+                    Lưu Giải Pháp Vào Cơ Sở Tri Thức (Knowledge Base)
+                  </h3>
+                  <span className="text-[11px] text-slate-500">
+                    Trích xuất tự động từ phiếu hỗ trợ {ticket.id}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPromoteKbModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmPromoteKb} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Tiêu Đề Bài Viết Tri Thức <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={kbForm.title}
+                  onChange={(e) => setKbForm({ ...kbForm, title: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Chuyên Mục Tri Thức
+                </label>
+                <select
+                  value={kbForm.category}
+                  onChange={(e) => setKbForm({ ...kbForm, category: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
+                >
+                  {kbCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Tóm Tắt Ngắn Gọn
+                </label>
+                <input
+                  type="text"
+                  value={kbForm.summary}
+                  onChange={(e) => setKbForm({ ...kbForm, summary: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nội Dung Giải Pháp Chuẩn Hóa (Markdown) <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={8}
+                  required
+                  value={kbForm.content}
+                  onChange={(e) => setKbForm({ ...kbForm, content: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end space-x-3 border-t border-slate-100">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowPromoteKbModal(false)}
+                >
+                  Hủy bỏ
+                </Button>
+                <Button type="submit" variant="primary" size="sm">
+                  <BookOpen className="w-4 h-4 mr-1.5" />
+                  Xuất Bản Vào Cơ Sở Tri Thức
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
       )}

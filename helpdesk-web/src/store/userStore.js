@@ -160,6 +160,50 @@ export const INITIAL_USERS = [
   },
 ];
 
+function mapBackendUsers(items, existingUsers = []) {
+  return items.map((u) => {
+    const uUsernameLower = String(u.username || '').trim().toLowerCase();
+    const uEmailLower = String(u.email || '').trim().toLowerCase();
+    const prev = existingUsers.find(
+      (x) =>
+        (x.backendId != null && String(x.backendId) === String(u.id)) ||
+        (uUsernameLower && String(x.username || '').trim().toLowerCase() === uUsernameLower) ||
+        (uEmailLower && String(x.email || '').trim().toLowerCase() === uEmailLower)
+    );
+    const isActive = Boolean(u.isActive);
+    const approvalStatus = isActive
+      ? 'APPROVED'
+      : prev?.approvalStatus === 'APPROVED' ||
+        prev?.approvalStatus === 'REJECTED' ||
+        Boolean(u.lastLoginAt) ||
+        Boolean(prev?.lastLoginAt) ||
+        (u.role && u.role !== 'CUSTOMER')
+      ? prev?.approvalStatus === 'REJECTED'
+        ? 'REJECTED'
+        : 'APPROVED'
+      : 'PENDING';
+
+    return {
+      ...(prev || {}),
+      id: u.id,
+      backendId: u.id,
+      employeeId: prev?.employeeId || `EMP-${String(u.id).padStart(4, '0')}`,
+      fullName: u.fullName || u.username || prev?.fullName || '',
+      username: u.username || prev?.username || '',
+      email: u.email || prev?.email || '',
+      role: u.role || prev?.role || 'CUSTOMER',
+      department: u.departmentName || prev?.department || 'IT Operations & Hạ Tầng Mạng',
+      departmentId: u.departmentId || prev?.departmentId || 1,
+      phone: u.phoneNumber ?? prev?.phone ?? '',
+      avatar: u.avatarUrl ?? prev?.avatar ?? '',
+      isActive,
+      approvalStatus,
+      createdAt: u.createdAt || prev?.createdAt || new Date().toISOString(),
+      lastLoginAt: u.lastLoginAt || prev?.lastLoginAt || null,
+    };
+  });
+}
+
 export const useUserStore = create(
   persist(
     (set, get) => ({
@@ -168,13 +212,20 @@ export const useUserStore = create(
       // Xác thực đăng nhập thời gian thực
       authenticate: (usernameOrEmail, password) => {
         const { users } = get();
-        const input = (usernameOrEmail || '').trim().toLowerCase();
+        const input = String(usernameOrEmail || '').trim().toLowerCase();
+
+        if (!input) {
+          return {
+            success: false,
+            message: 'Tài khoản hoặc email không tồn tại trong hệ thống doanh nghiệp.',
+          };
+        }
 
         const foundUser = users.find(
           (u) =>
-            u.username.toLowerCase() === input ||
-            u.email.toLowerCase() === input ||
-            (u.employeeId && u.employeeId.toLowerCase() === input)
+            (u.username || '').toLowerCase() === input ||
+            (u.email || '').toLowerCase() === input ||
+            (u.employeeId && String(u.employeeId).toLowerCase() === input)
         );
 
         if (!foundUser) {
@@ -219,7 +270,7 @@ export const useUserStore = create(
         const nowIso = new Date().toISOString();
         set((state) => ({
           users: state.users.map((u) =>
-            u.id === foundUser.id ? { ...u, lastLoginAt: nowIso } : u
+            String(u.id) === String(foundUser.id) ? { ...u, lastLoginAt: nowIso } : u
           ),
         }));
 
@@ -237,20 +288,22 @@ export const useUserStore = create(
       },
 
       // Tạo tài khoản nhân sự mới hoặc Đăng ký
-      addUser: (userData) => {
+      addUser: (userData = {}) => {
         const { users } = get();
-        const emailLower = (userData.email || '').trim().toLowerCase();
-        const usernameLower = (userData.username || '').trim().toLowerCase();
+        const emailLower = String(userData.email || '').trim().toLowerCase();
+        const usernameLower = String(userData.username || '').trim().toLowerCase();
+        const cleanFullName = String(userData.fullName || '').trim();
 
         // Kiểm tra trùng lặp email hoặc username
-        if (users.some((u) => u.email.toLowerCase() === emailLower)) {
+        if (emailLower && users.some((u) => (u.email || '').toLowerCase() === emailLower)) {
           return { success: false, message: 'Email này đã được sử dụng trong hệ thống.' };
         }
-        if (users.some((u) => u.username.toLowerCase() === usernameLower)) {
+        if (usernameLower && users.some((u) => (u.username || '').toLowerCase() === usernameLower)) {
           return { success: false, message: 'Tên đăng nhập này đã tồn tại.' };
         }
 
-        const newId = users.length > 0 ? Math.max(...users.map((u) => u.id)) + 1 : 1;
+        const numericIds = users.map((u) => Number(u.id)).filter((n) => Number.isFinite(n));
+        const newId = numericIds.length > 0 ? Math.max(...numericIds) + 1 : 1;
         const employeeId = userData.employeeId || `EMP-${String(newId).padStart(4, '0')}`;
 
         // Quy tắc: Nếu tự đăng ký (isSelfRegister: true) -> Chờ duyệt (PENDING), chưa kích hoạt (isActive: false)
@@ -263,7 +316,7 @@ export const useUserStore = create(
           id: newId,
           backendId: userData.backendId || null,
           employeeId,
-          fullName: userData.fullName.trim(),
+          fullName: cleanFullName,
           username: usernameLower,
           email: emailLower,
           password: userData.password || 'password123',
@@ -289,7 +342,7 @@ export const useUserStore = create(
               username: usernameLower,
               email: emailLower,
               password: userData.password || 'password123',
-              fullName: userData.fullName.trim(),
+              fullName: cleanFullName,
               phoneNumber: userData.phone || userData.phoneNumber || '',
               role: userData.role || 'CUSTOMER',
               departmentId: Number(userData.departmentId) || 1,
@@ -299,7 +352,7 @@ export const useUserStore = create(
               if (createdBackendId) {
                 set((state) => ({
                   users: state.users.map((u) =>
-                    u.id === newId ? { ...u, backendId: createdBackendId } : u
+                    String(u.id) === String(newId) ? { ...u, backendId: createdBackendId } : u
                   ),
                 }));
               }
@@ -321,10 +374,10 @@ export const useUserStore = create(
 
       // Phê duyệt tài khoản tự đăng ký (Admin hoặc Manager thực hiện)
       approveUser: (userId, approvedBy = 'Quản trị viên') => {
-        const target = get().users.find((u) => u.id === userId);
+        const target = get().users.find((u) => String(u.id) === String(userId));
         set((state) => ({
           users: state.users.map((u) => {
-            if (u.id === userId) {
+            if (String(u.id) === String(userId)) {
               return {
                 ...u,
                 approvalStatus: 'APPROVED',
@@ -336,13 +389,49 @@ export const useUserStore = create(
             return u;
           }),
         }));
-        if (isBackendSession() && (target?.backendId || typeof userId === 'number')) {
-          userApi.updateUser(target?.backendId || userId, { isActive: true }).catch(() => {});
+        const backendTargetId =
+          target?.backendId ??
+          (typeof userId === 'number' || /^\d+$/.test(String(userId)) ? Number(userId) : null);
+        if (isBackendSession() && backendTargetId != null) {
+          userApi.updateUser(backendTargetId, { isActive: true }).catch(() => {});
         }
         return { success: true, message: 'Đã phê duyệt và kích hoạt tài khoản thành công.' };
       },
 
-      // Đồng bộ danh sách người dùng từ Backend PostgreSQL (Admin/Manager)
+      // Đồng bộ danh sách nhân sự hỗ trợ đang hoạt động (dành cho AGENT / MANAGER / ADMIN)
+      fetchAgents: async () => {
+        if (!isBackendSession()) return [];
+        try {
+          const res = await userApi.getAgents();
+          const rawData = res?.data || res;
+          const items = Array.isArray(rawData?.content)
+            ? rawData.content
+            : Array.isArray(rawData)
+            ? rawData
+            : [];
+          if (items.length > 0) {
+            set((state) => {
+              const mapped = mapBackendUsers(items, state.users);
+              const mappedBackendIds = new Set(mapped.map((m) => String(m.backendId)));
+              const mappedUsernames = new Set(
+                mapped.map((m) => (m.username || '').toLowerCase()).filter(Boolean)
+              );
+              const remaining = state.users.filter(
+                (u) =>
+                  !(u.backendId != null && mappedBackendIds.has(String(u.backendId))) &&
+                  !mappedUsernames.has((u.username || '').toLowerCase())
+              );
+              return { users: [...mapped, ...remaining] };
+            });
+          }
+          return items;
+        } catch (err) {
+          console.warn('Could not fetch active agents from backend:', err?.message);
+          return [];
+        }
+      },
+
+      // Đồng bộ danh sách người dùng từ Backend PostgreSQL (Admin/Manager; fallback /users/agents khi 403 cho Agent)
       fetchUsers: async () => {
         if (!isBackendSession()) return;
         try {
@@ -354,25 +443,11 @@ export const useUserStore = create(
             ? pageData
             : [];
           if (items.length > 0) {
-            const mapped = items.map((u) => ({
-              id: u.id,
-              backendId: u.id,
-              employeeId: `EMP-${String(u.id).padStart(4, '0')}`,
-              fullName: u.fullName || u.username,
-              username: u.username,
-              email: u.email,
-              role: u.role || 'CUSTOMER',
-              department: u.departmentName || 'IT Operations & Hạ Tầng Mạng',
-              departmentId: u.departmentId || 1,
-              phone: u.phoneNumber || '',
-              avatar: u.avatarUrl || '',
-              isActive: Boolean(u.isActive),
-              approvalStatus: u.isActive ? 'APPROVED' : 'PENDING',
-              createdAt: u.createdAt || new Date().toISOString(),
-              lastLoginAt: u.lastLoginAt || null,
-            }));
             set((state) => {
-              const backendUsernames = new Set(mapped.map((m) => m.username.toLowerCase()));
+              const mapped = mapBackendUsers(items, state.users);
+              const backendUsernames = new Set(
+                mapped.map((m) => (m.username || '').toLowerCase()).filter(Boolean)
+              );
               const localOnly = state.users.filter(
                 (u) => !u.backendId && !backendUsernames.has((u.username || '').toLowerCase())
               );
@@ -380,6 +455,10 @@ export const useUserStore = create(
             });
           }
         } catch (err) {
+          if (err?.response?.status === 403) {
+            await get().fetchAgents();
+            return;
+          }
           console.warn('Could not fetch users from backend:', err?.message);
         }
       },
@@ -388,7 +467,7 @@ export const useUserStore = create(
       rejectUser: (userId, reason = 'Không đúng thông tin nhân sự') => {
         set((state) => ({
           users: state.users.map((u) => {
-            if (u.id === userId) {
+            if (String(u.id) === String(userId)) {
               return {
                 ...u,
                 approvalStatus: 'REJECTED',
@@ -404,26 +483,43 @@ export const useUserStore = create(
       },
 
       // Cập nhật thông tin tài khoản
-      updateUser: (userId, updateData) => {
-        const target = get().users.find((u) => u.id === userId);
+      updateUser: (userId, updateData = {}) => {
+        const target = get().users.find((u) => String(u.id) === String(userId));
+        const cleanEmail =
+          updateData.email !== undefined
+            ? String(updateData.email || '').trim().toLowerCase()
+            : undefined;
         set((state) => ({
           users: state.users.map((u) => {
-            if (u.id !== userId) return u;
+            if (String(u.id) !== String(userId)) return u;
             return {
               ...u,
               ...updateData,
-              fullName: updateData.fullName !== undefined ? updateData.fullName.trim() : u.fullName,
+              fullName:
+                updateData.fullName !== undefined
+                  ? String(updateData.fullName || '').trim()
+                  : u.fullName,
+              email: cleanEmail || u.email,
               department: updateData.department || u.department,
               role: updateData.role || u.role,
-              phone: updateData.phone || updateData.phoneNumber || u.phone,
+              phone:
+                updateData.phone !== undefined
+                  ? String(updateData.phone || '').trim()
+                  : updateData.phoneNumber !== undefined
+                  ? String(updateData.phoneNumber || '').trim()
+                  : u.phone,
             };
           }),
         }));
         if (isBackendSession() && target?.backendId) {
           userApi
             .updateUser(target.backendId, {
-              fullName: updateData.fullName,
-              phoneNumber: updateData.phone || updateData.phoneNumber,
+              fullName:
+                updateData.fullName !== undefined
+                  ? String(updateData.fullName || '').trim() || undefined
+                  : undefined,
+              email: cleanEmail || undefined,
+              phoneNumber: updateData.phone ?? updateData.phoneNumber,
               role: updateData.role,
               isActive: updateData.isActive,
               departmentId: updateData.departmentId ? Number(updateData.departmentId) : undefined,
@@ -435,13 +531,17 @@ export const useUserStore = create(
 
       // Khóa hoặc mở khóa tài khoản
       toggleUserStatus: (userId) => {
-        const target = get().users.find((u) => u.id === userId);
+        const target = get().users.find((u) => String(u.id) === String(userId));
         let newStatus = false;
         set((state) => ({
           users: state.users.map((u) => {
-            if (u.id === userId) {
+            if (String(u.id) === String(userId)) {
               newStatus = !u.isActive;
-              return { ...u, isActive: newStatus, approvalStatus: newStatus ? 'APPROVED' : u.approvalStatus };
+              return {
+                ...u,
+                isActive: newStatus,
+                approvalStatus: newStatus ? 'APPROVED' : u.approvalStatus || 'APPROVED',
+              };
             }
             return u;
           }),
@@ -458,9 +558,9 @@ export const useUserStore = create(
 
       // Xóa tài khoản (UC11)
       deleteUser: (userId) => {
-        const target = get().users.find((u) => u.id === userId);
+        const target = get().users.find((u) => String(u.id) === String(userId));
         set((state) => ({
-          users: state.users.filter((u) => u.id !== userId),
+          users: state.users.filter((u) => String(u.id) !== String(userId)),
         }));
         if (isBackendSession() && target?.backendId) {
           userApi.deleteUser(target.backendId).catch(() => {});
@@ -472,7 +572,7 @@ export const useUserStore = create(
       resetPassword: (userId, newPassword = 'password123') => {
         set((state) => ({
           users: state.users.map((u) =>
-            u.id === userId ? { ...u, password: newPassword } : u
+            String(u.id) === String(userId) ? { ...u, password: newPassword } : u
           ),
         }));
         return { success: true, message: `Mật khẩu đã được đặt lại thành: ${newPassword}` };
@@ -481,7 +581,7 @@ export const useUserStore = create(
       // Người dùng tự đổi mật khẩu
       changePassword: (userId, currentPassword, newPassword) => {
         const { users } = get();
-        const found = users.find((u) => u.id === userId);
+        const found = users.find((u) => String(u.id) === String(userId));
         if (!found) {
           return { success: false, message: 'Tài khoản không tồn tại.' };
         }
@@ -494,7 +594,7 @@ export const useUserStore = create(
 
         set((state) => ({
           users: state.users.map((u) =>
-            u.id === userId ? { ...u, password: newPassword } : u
+            String(u.id) === String(userId) ? { ...u, password: newPassword } : u
           ),
         }));
         return { success: true, message: 'Đổi mật khẩu thành công.' };
@@ -513,7 +613,7 @@ export const useUserStore = create(
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key === 'helpdesk_users_store') {
+    if (e.key === 'helpdesk_users_store' || e.key === null) {
       useUserStore.persist.rehydrate();
     }
   });

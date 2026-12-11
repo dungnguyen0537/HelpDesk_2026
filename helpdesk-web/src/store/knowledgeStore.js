@@ -247,34 +247,37 @@ export const useKnowledgeStore = create(
 
       // Get count of articles per category
       getCategoryCount: (catId) => {
-        return get().articles.filter((a) => a.category === catId).length;
+        return get().articles.filter((a) => String(a.category) === String(catId)).length;
       },
 
       // Add a new article
-      addArticle: (newArticle) => {
+      addArticle: (newArticle = {}) => {
         const categories = get().categories;
-        const catObj = categories.find((c) => c.id === newArticle.category);
+        const categoryId = newArticle.category || 'VPN_NET';
+        const catObj = categories.find((c) => String(c.id) === String(categoryId));
 
         const now = new Date();
         const dateStr = `${String(now.getDate()).padStart(2, '0')}/${String(
           now.getMonth() + 1
         ).padStart(2, '0')}/${now.getFullYear()}`;
 
+        const title = String(newArticle.title || '').trim();
+        const content = String(newArticle.content || '');
+        const rawSummary = String(newArticle.summary || '').trim();
+
         const created = {
           id: Date.now(),
-          title: newArticle.title.trim(),
-          category: newArticle.category,
-          categoryName: catObj ? catObj.title : 'Hỗ trợ kỹ thuật',
-          author: newArticle.author || 'Kỹ Thuật Viên IT',
+          title,
+          category: categoryId,
+          categoryName: catObj ? catObj.title : newArticle.categoryName || 'Hỗ trợ kỹ thuật',
+          author: String(newArticle.author || '').trim() || 'Kỹ Thuật Viên IT',
           views: 1,
           likes: 0,
           updated: dateStr,
           summary:
-            newArticle.summary?.trim() ||
-            (newArticle.content.length > 120
-              ? newArticle.content.substring(0, 120).trim() + '...'
-              : newArticle.content),
-          content: newArticle.content,
+            rawSummary ||
+            (content.length > 120 ? content.substring(0, 120).trim() + '...' : content.trim()),
+          content,
         };
 
         set((state) => ({
@@ -285,9 +288,12 @@ export const useKnowledgeStore = create(
       },
 
       // Update an existing article
-      updateArticle: (id, updatedFields) => {
+      updateArticle: (id, updatedFields = {}) => {
         const categories = get().categories;
-        const catObj = categories.find((c) => c.id === updatedFields.category);
+        const catObj =
+          updatedFields.category !== undefined
+            ? categories.find((c) => String(c.id) === String(updatedFields.category))
+            : null;
 
         const now = new Date();
         const dateStr = `${String(now.getDate()).padStart(2, '0')}/${String(
@@ -298,11 +304,32 @@ export const useKnowledgeStore = create(
 
         set((state) => ({
           articles: state.articles.map((a) => {
-            if (a.id === id) {
+            if (String(a.id) === String(id)) {
+              const nextTitle =
+                updatedFields.title !== undefined
+                  ? String(updatedFields.title || '').trim() || a.title
+                  : a.title;
+              const nextContent =
+                updatedFields.content !== undefined
+                  ? String(updatedFields.content ?? '')
+                  : a.content;
+              const nextSummary =
+                updatedFields.summary !== undefined
+                  ? String(updatedFields.summary || '').trim() ||
+                    (nextContent.length > 120
+                      ? nextContent.substring(0, 120).trim() + '...'
+                      : nextContent.trim())
+                  : a.summary;
+
               updatedArticle = {
                 ...a,
                 ...updatedFields,
-                categoryName: catObj ? catObj.title : a.categoryName,
+                title: nextTitle,
+                content: nextContent,
+                summary: nextSummary,
+                categoryName: catObj
+                  ? catObj.title
+                  : updatedFields.categoryName || a.categoryName,
                 updated: dateStr,
               };
               return updatedArticle;
@@ -317,22 +344,23 @@ export const useKnowledgeStore = create(
       // Delete an article by ID
       deleteArticle: (id) => {
         set((state) => ({
-          articles: state.articles.filter((a) => a.id !== id),
+          articles: state.articles.filter((a) => String(a.id) !== String(id)),
         }));
       },
 
       // Vote on an article (helpful / unhelpful)
       voteArticle: (id, type) => {
         const { votedArticles, articles } = get();
-        if (votedArticles[id]) return;
+        const key = String(id);
+        if (votedArticles[key]) return;
 
         set({
-          votedArticles: { ...votedArticles, [id]: type },
+          votedArticles: { ...votedArticles, [key]: type },
           articles: articles.map((a) => {
-            if (a.id === id) {
+            if (String(a.id) === key) {
               return {
                 ...a,
-                likes: type === 'up' ? a.likes + 1 : a.likes,
+                likes: type === 'up' ? (Number(a.likes) || 0) + 1 : a.likes,
               };
             }
             return a;
@@ -344,7 +372,7 @@ export const useKnowledgeStore = create(
       incrementViews: (id) => {
         set((state) => ({
           articles: state.articles.map((a) =>
-            a.id === id ? { ...a, views: a.views + 1 } : a
+            String(a.id) === String(id) ? { ...a, views: (Number(a.views) || 0) + 1 } : a
           ),
         }));
       },
@@ -363,3 +391,11 @@ export const useKnowledgeStore = create(
     }
   )
 );
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'helpdesk_knowledge_store' || e.key === null) {
+      useKnowledgeStore.persist.rehydrate();
+    }
+  });
+}

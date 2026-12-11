@@ -13,14 +13,16 @@ import {
   AlertCircle,
   HelpCircle,
   ChevronRight,
-  ShieldAlert,
   Sparkles,
-  PhoneCall,
   UserCheck,
+  Activity,
+  Mail,
+  Server,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { useTicketStore } from '../../store/ticketStore';
 import { useKnowledgeStore } from '../../store/knowledgeStore';
+import { isBackendSession } from '../../api/axiosClient';
 
 export default function CustomerPortalPage() {
   const { user } = useAuthStore();
@@ -33,6 +35,28 @@ export default function CustomerPortalPage() {
   useEffect(() => {
     fetchTickets();
   }, [fetchTickets]);
+
+  // IT System Operational Status Services
+  const systemServices = [
+    {
+      id: 'lan-vpn',
+      name: 'Hệ thống Mạng LAN/VPN',
+      status: 'Hoạt động bình thường',
+      icon: Wifi,
+    },
+    {
+      id: 'email-o365',
+      name: 'Email & Office 365',
+      status: 'Hoạt động bình thường',
+      icon: Mail,
+    },
+    {
+      id: 'erp-acc',
+      name: 'ERP & Kế toán',
+      status: 'Hoạt động bình thường',
+      icon: Server,
+    },
+  ];
 
   // Service Catalog Categories
   const categories = [
@@ -95,7 +119,9 @@ export default function CustomerPortalPage() {
   // User's Active Tickets (from global store) - ONLY tickets created by this specific user
   const allMyTickets = (allTickets || []).filter((t) => {
     if (!user) return false;
-    if (t.creatorId && user.id && Number(t.creatorId) === Number(user.id)) return true;
+    if (t.creatorId && user.id && (!isBackendSession() || t.backendId) && Number(t.creatorId) === Number(user.id)) {
+      return true;
+    }
     const userEmail = (user.email || '').toLowerCase().trim();
     const userName = (user.fullName || '').toLowerCase().trim();
     const userUsername = (user.username || '').toLowerCase().trim();
@@ -111,6 +137,51 @@ export default function CustomerPortalPage() {
     if (userName && tRequesterBase && tRequesterBase === userName) return true;
     return false;
   });
+
+  // Personal Ticket Status KPI Counts
+  const inProgressCount = allMyTickets.filter(
+    (t) => t.status === 'NEW' || t.status === 'ASSIGNED' || t.status === 'IN_PROGRESS'
+  ).length;
+  const waitingUserCount = allMyTickets.filter((t) => t.status === 'WAITING_USER').length;
+  const completedCount = allMyTickets.filter(
+    (t) => t.status === 'RESOLVED' || t.status === 'CLOSED'
+  ).length;
+
+  const personalKpiCards = [
+    {
+      id: 'in-progress',
+      label: 'Đang xử lý',
+      count: inProgressCount,
+      desc: 'Yêu cầu đang tiếp nhận & khắc phục',
+      icon: Clock,
+      iconStyle: 'bg-blue-50 text-blue-600 border-blue-200',
+      countStyle: 'text-blue-700',
+      borderStyle: 'border-slate-200 hover:border-blue-300',
+    },
+    {
+      id: 'waiting-user',
+      label: 'Chờ bạn phản hồi',
+      count: waitingUserCount,
+      desc: 'Kỹ thuật viên cần thêm thông tin',
+      icon: AlertCircle,
+      iconStyle: 'bg-amber-50 text-amber-600 border-amber-200',
+      countStyle: 'text-amber-700',
+      borderStyle:
+        waitingUserCount > 0
+          ? 'border-amber-300 bg-amber-50/30 hover:border-amber-400'
+          : 'border-slate-200 hover:border-amber-300',
+    },
+    {
+      id: 'completed',
+      label: 'Đã hoàn thành',
+      count: completedCount,
+      desc: 'Sự cố đã giải quyết & đóng phiếu',
+      icon: CheckCircle2,
+      iconStyle: 'bg-emerald-50 text-emerald-600 border-emerald-200',
+      countStyle: 'text-emerald-700',
+      borderStyle: 'border-slate-200 hover:border-emerald-300',
+    },
+  ];
 
   const myTickets = allMyTickets
     .slice(0, 5)
@@ -144,7 +215,7 @@ export default function CustomerPortalPage() {
   };
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-8">
       {/* Hero Welcome & Search Banner */}
       <section className="relative overflow-hidden bg-gradient-to-br from-primary-700 via-primary-800 to-indigo-900 text-white rounded-3xl p-8 sm:p-12 shadow-xl mx-4 sm:mx-6 mt-6">
         <div className="relative z-10 max-w-3xl mx-auto text-center space-y-4">
@@ -190,7 +261,72 @@ export default function CustomerPortalPage() {
         <div className="absolute bottom-0 left-0 -ml-20 -mb-20 w-80 h-80 rounded-full bg-primary-400/20 blur-3xl pointer-events-none"></div>
       </section>
 
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-12">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-10">
+        {/* IT System Operational Status Strip + Personal Ticket Status Summary Row */}
+        <section className="space-y-4">
+          {/* IT System Operational Status Indicator Strip */}
+          <div className="bg-white rounded-2xl px-4 py-3 border border-slate-200 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center space-x-2 text-xs font-bold text-slate-800">
+              <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200">
+                <Activity className="w-3.5 h-3.5" />
+              </div>
+              <span>Trạng thái vận hành hạ tầng CNTT:</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+              {systemServices.map((svc) => {
+                const SvcIcon = svc.icon;
+                return (
+                  <div
+                    key={svc.id}
+                    className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs"
+                  >
+                    <SvcIcon className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
+                    <span className="font-semibold text-slate-700">{svc.name}:</span>
+                    <span className="inline-flex items-center space-x-1.5 text-emerald-700 font-semibold">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      <span>{svc.status}</span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Personal Ticket Status Summary Row (3 Compact KPI Cards) */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            {personalKpiCards.map((kpi) => {
+              const KpiIcon = kpi.icon;
+              return (
+                <button
+                  key={kpi.id}
+                  type="button"
+                  onClick={() => navigate('/portal/my-tickets')}
+                  className={`bg-white rounded-2xl p-4 border shadow-2xs hover:shadow-sm transition-all text-left flex items-center justify-between group cursor-pointer ${kpi.borderStyle}`}
+                >
+                  <div className="flex items-center space-x-3.5 min-w-0">
+                    <div className={`w-11 h-11 rounded-xl border flex items-center justify-center flex-shrink-0 ${kpi.iconStyle}`}>
+                      <KpiIcon className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-slate-800 group-hover:text-primary-600 transition-colors block">
+                        {kpi.label}
+                      </span>
+                      <span className="text-[11px] text-slate-500 block truncate mt-0.5">
+                        {kpi.desc}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="pl-3 flex items-center space-x-1.5 flex-shrink-0">
+                    <span className={`text-2xl font-extrabold ${kpi.countStyle}`}>{kpi.count}</span>
+                    <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-primary-500 group-hover:translate-x-0.5 transition-all" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
         {/* Service Catalog Categories */}
         <section className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-slate-200 pb-3">
@@ -275,9 +411,9 @@ export default function CustomerPortalPage() {
                       <span className="font-mono font-bold text-primary-600 bg-primary-50 px-2 py-0.5 rounded">
                         {t.id}
                       </span>
-                      <span className="text-slate-400">•</span>
+                      <span className="text-slate-300">|</span>
                       <span className="text-slate-500">{t.category}</span>
-                      <span className="text-slate-400">•</span>
+                      <span className="text-slate-300">|</span>
                       <span className="text-slate-400">{t.createdAt}</span>
                     </div>
 
@@ -360,7 +496,7 @@ export default function CustomerPortalPage() {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center space-x-2 text-[10px] text-slate-400 mb-1">
                     <span className="font-semibold text-primary-600">{faq.tag}</span>
-                    <span>•</span>
+                    <span>|</span>
                     <span>{faq.views} lượt xem</span>
                   </div>
                   <h4 className="text-xs font-bold text-slate-800 group-hover:text-primary-600 transition-colors line-clamp-2">

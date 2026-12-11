@@ -1,36 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  Users,
   Plus,
   Search,
-  Shield,
-  Building,
   CheckCircle,
+  AlertCircle,
+  AlertTriangle,
   Ban,
   KeyRound,
   Edit2,
-  Lock,
+  Trash2,
   UserCheck,
   UserX,
-  Mail,
-  Phone,
-  BadgeCheck,
-  Filter,
   X,
-  RotateCcw,
 } from 'lucide-react';
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
 import Badge from '../components/common/Badge';
 import { useUserStore } from '../store/userStore';
-
-const DEPARTMENTS_LIST = [
-  'IT Operations & Hạ Tầng Mạng',
-  'Phát Triển Phần Mềm & ERP',
-  'Hành Chính & Nhân Sự (HR)',
-  'Kế Toán & Tài Chính',
-  'Marketing & Phát Triển Thị Trường',
-];
+import { useAdminStore } from '../store/adminStore';
+import { useAuthStore } from '../store/authStore';
 
 const ROLES_LIST = [
   { value: 'CUSTOMER', label: 'Cán bộ / Người dùng (CUSTOMER)', desc: 'Tạo phiếu và theo dõi tiến độ sự cố' },
@@ -40,12 +28,76 @@ const ROLES_LIST = [
 ];
 
 export default function AdminUsersPage() {
-  const { users, fetchUsers, addUser, updateUser, toggleUserStatus, resetPassword, approveUser, rejectUser } =
-    useUserStore();
+  const {
+    users,
+    fetchUsers,
+    addUser,
+    updateUser,
+    toggleUserStatus,
+    deleteUser,
+    resetPassword,
+    approveUser,
+    rejectUser,
+  } = useUserStore();
+  const storeDepartments = useAdminStore((s) => s.departments);
+  const { user: currentUser, setUser: setAuthUser } = useAuthStore();
 
   useEffect(() => {
     fetchUsers();
   }, [fetchUsers]);
+
+  // Dynamic departments list merged from adminStore + any extra department names on existing users
+  const departmentNames = useMemo(() => {
+    const names = [];
+    const seen = new Set();
+    (storeDepartments || []).forEach((d) => {
+      const name = (d?.name || '').trim();
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    });
+    (users || []).forEach((u) => {
+      const name = (u?.department || '').trim();
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    });
+    return names.length > 0 ? names : ['IT Operations & Hạ Tầng Mạng'];
+  }, [storeDepartments, users]);
+
+  const resolveDepartmentId = (deptName) => {
+    const matched = (storeDepartments || []).find(
+      (d) => (d?.name || '').trim().toLowerCase() === (deptName || '').trim().toLowerCase()
+    );
+    return matched?.id || 1;
+  };
+
+  const isSelfAccount = (targetUser) => {
+    if (!currentUser || !targetUser) return false;
+    const curUsername = (currentUser.username || '').trim().toLowerCase();
+    const tgtUsername = (targetUser.username || '').trim().toLowerCase();
+    if (curUsername && tgtUsername) {
+      return curUsername === tgtUsername;
+    }
+    const curEmail = (currentUser.email || '').trim().toLowerCase();
+    const tgtEmail = (targetUser.email || '').trim().toLowerCase();
+    if (curEmail && tgtEmail) {
+      return curEmail === tgtEmail;
+    }
+    if (
+      currentUser.id != null &&
+      targetUser.backendId != null &&
+      String(currentUser.id) === String(targetUser.backendId)
+    ) {
+      return true;
+    }
+    if (currentUser.id != null && targetUser.id != null && String(currentUser.id) === String(targetUser.id)) {
+      return true;
+    }
+    return false;
+  };
 
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
@@ -56,7 +108,9 @@ export default function AdminUsersPage() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [resettingUser, setResettingUser] = useState(null);
+  const [deletingUser, setDeletingUser] = useState(null);
   const [feedbackMsg, setFeedbackMsg] = useState(null);
+  const feedbackTimerRef = useRef(null);
 
   // Form states
   const [addForm, setAddForm] = useState({
@@ -66,7 +120,7 @@ export default function AdminUsersPage() {
     email: '',
     phone: '',
     role: 'CUSTOMER',
-    department: 'IT Operations & Hạ Tầng Mạng',
+    department: departmentNames[0] || 'IT Operations & Hạ Tầng Mạng',
     password: 'password123',
   });
 
@@ -75,28 +129,53 @@ export default function AdminUsersPage() {
     employeeId: '',
     phone: '',
     role: 'CUSTOMER',
-    department: 'IT Operations & Hạ Tầng Mạng',
+    department: departmentNames[0] || 'IT Operations & Hạ Tầng Mạng',
     isActive: true,
   });
 
   const [newPasswordInput, setNewPasswordInput] = useState('password123');
 
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Close open modals on Escape key
+  useEffect(() => {
+    if (!isAddModalOpen && !editingUser && !resettingUser && !deletingUser) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsAddModalOpen(false);
+        setEditingUser(null);
+        setResettingUser(null);
+        setDeletingUser(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isAddModalOpen, editingUser, resettingUser, deletingUser]);
+
   // KPI Counts
-  const totalCount = users.length;
-  const activeCount = users.filter((u) => u.isActive && u.approvalStatus !== 'PENDING').length;
-  const pendingCount = users.filter((u) => u.approvalStatus === 'PENDING').length;
-  const agentCount = users.filter((u) => u.role === 'AGENT').length;
-  const managerAdminCount = users.filter((u) => u.role === 'ADMIN' || u.role === 'MANAGER').length;
-  const lockedCount = users.filter((u) => !u.isActive && u.approvalStatus !== 'PENDING').length;
+  const safeUsers = users || [];
+  const totalCount = safeUsers.length;
+  const activeCount = safeUsers.filter((u) => u.isActive && u.approvalStatus !== 'PENDING').length;
+  const pendingCount = safeUsers.filter((u) => u.approvalStatus === 'PENDING').length;
+  const agentCount = safeUsers.filter((u) => u.role === 'AGENT').length;
+  const managerAdminCount = safeUsers.filter((u) => u.role === 'ADMIN' || u.role === 'MANAGER').length;
+  const lockedCount = safeUsers.filter((u) => !u.isActive && u.approvalStatus !== 'PENDING').length;
 
   // Filtered Users
-  const filteredUsers = users.filter((u) => {
+  const filteredUsers = safeUsers.filter((u) => {
+    const q = searchTerm.toLowerCase();
     const matchesSearch =
       !searchTerm ||
-      u.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      u.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      u.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (u.employeeId && u.employeeId.toLowerCase().includes(searchTerm.toLowerCase()));
+      (u.fullName || '').toLowerCase().includes(q) ||
+      (u.username || '').toLowerCase().includes(q) ||
+      (u.email || '').toLowerCase().includes(q) ||
+      (u.employeeId && u.employeeId.toLowerCase().includes(q));
 
     const matchesRole = roleFilter === 'ALL' || u.role === roleFilter;
     const matchesDept = deptFilter === 'ALL' || u.department === deptFilter;
@@ -110,14 +189,26 @@ export default function AdminUsersPage() {
   });
 
   const showNotification = (text, type = 'success') => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+    }
     setFeedbackMsg({ text, type });
-    setTimeout(() => setFeedbackMsg(null), 3000);
+    feedbackTimerRef.current = setTimeout(() => setFeedbackMsg(null), 3500);
   };
 
   // Add User submit
   const handleAddSubmit = (e) => {
     e.preventDefault();
-    const result = addUser(addForm);
+    if (!addForm.password || addForm.password.trim().length < 6) {
+      showNotification('Mật khẩu khởi tạo phải có ít nhất 6 ký tự.', 'error');
+      return;
+    }
+    const selectedDept = addForm.department || departmentNames[0] || 'IT Operations & Hạ Tầng Mạng';
+    const result = addUser({
+      ...addForm,
+      department: selectedDept,
+      departmentId: resolveDepartmentId(selectedDept),
+    });
     if (!result.success) {
       showNotification(result.message, 'error');
       return;
@@ -131,29 +222,97 @@ export default function AdminUsersPage() {
       email: '',
       phone: '',
       role: 'CUSTOMER',
-      department: 'IT Operations & Hạ Tầng Mạng',
+      department: departmentNames[0] || 'IT Operations & Hạ Tầng Mạng',
       password: 'password123',
     });
   };
 
-  // Edit User submit
+  // Edit User submit (with Self-Lock / Self-Demote Protection)
   const handleEditSubmit = (e) => {
     e.preventDefault();
     if (!editingUser) return;
-    updateUser(editingUser.id, editForm);
+    const editingSelf = isSelfAccount(editingUser);
+    if (editingSelf) {
+      if (!editForm.isActive) {
+        showNotification('Không thể tự khóa tài khoản đang đăng nhập.', 'error');
+        return;
+      }
+      if (editForm.role !== editingUser.role) {
+        showNotification('Không thể tự thay đổi hoặc hạ quyền vai trò của tài khoản đang đăng nhập.', 'error');
+        return;
+      }
+    }
+
+    const selectedDept = editForm.department || editingUser.department;
+    updateUser(editingUser.id, {
+      ...editForm,
+      department: selectedDept,
+      departmentId: resolveDepartmentId(selectedDept),
+    });
+
+    if (editingSelf && currentUser) {
+      setAuthUser({
+        ...currentUser,
+        fullName: editForm.fullName.trim(),
+        employeeId: editForm.employeeId,
+        phone: editForm.phone,
+        department: selectedDept,
+      });
+    }
+
     showNotification(`Đã cập nhật thông tin tài khoản "${editingUser.username}"`);
     setEditingUser(null);
+  };
+
+  // Toggle Lock/Unlock with Self-Lock Protection
+  const handleToggleLock = (u) => {
+    if (isSelfAccount(u) && u.isActive) {
+      showNotification('Không thể tự khóa tài khoản Quản trị viên đang đăng nhập.', 'error');
+      return;
+    }
+    const res = toggleUserStatus(u.id);
+    showNotification(res.message, res.newStatus ? 'success' : 'error');
+  };
+
+  // Request Delete User with Self-Delete Protection
+  const handleRequestDelete = (u) => {
+    if (isSelfAccount(u)) {
+      showNotification('Không thể tự xóa tài khoản Quản trị viên đang đăng nhập.', 'error');
+      return;
+    }
+    setDeletingUser(u);
+  };
+
+  // Confirm Delete User (UC11)
+  const handleConfirmDelete = () => {
+    if (!deletingUser) return;
+    if (isSelfAccount(deletingUser)) {
+      showNotification('Không thể tự xóa tài khoản Quản trị viên đang đăng nhập.', 'error');
+      setDeletingUser(null);
+      return;
+    }
+    const targetName = deletingUser.fullName;
+    const targetUsername = deletingUser.username;
+    deleteUser(deletingUser.id);
+    showNotification(`Đã xóa tài khoản "${targetName}" (${targetUsername}) khỏi hệ thống.`);
+    setDeletingUser(null);
   };
 
   // Reset Password submit
   const handleResetPasswordSubmit = (e) => {
     e.preventDefault();
     if (!resettingUser) return;
-    resetPassword(resettingUser.id, newPasswordInput);
+    if (!newPasswordInput || newPasswordInput.trim().length < 6) {
+      showNotification('Mật khẩu mới phải có ít nhất 6 ký tự.', 'error');
+      return;
+    }
+    resetPassword(resettingUser.id, newPasswordInput.trim());
     showNotification(`Đã đặt lại mật khẩu cho tài khoản "${resettingUser.username}" thành công`);
     setResettingUser(null);
     setNewPasswordInput('password123');
   };
+
+  const editingSelf = editingUser ? isSelfAccount(editingUser) : false;
 
   return (
     <div className="space-y-6">
@@ -168,10 +327,19 @@ export default function AdminUsersPage() {
           </p>
         </div>
         <Button
+          type="button"
           variant="primary"
           size="md"
           icon={Plus}
-          onClick={() => setIsAddModalOpen(true)}
+          onClick={() => {
+            setAddForm((prev) => ({
+              ...prev,
+              department: departmentNames.includes(prev.department)
+                ? prev.department
+                : departmentNames[0] || 'IT Operations & Hạ Tầng Mạng',
+            }));
+            setIsAddModalOpen(true);
+          }}
         >
           Thêm Tài Khoản Mới
         </Button>
@@ -186,8 +354,20 @@ export default function AdminUsersPage() {
               : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
-          <CheckCircle className="w-4 h-4 flex-shrink-0" />
-          <span>{feedbackMsg.text}</span>
+          {feedbackMsg.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-600" />
+          ) : (
+            <CheckCircle className="w-4 h-4 flex-shrink-0 text-emerald-600" />
+          )}
+          <span className="flex-1">{feedbackMsg.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedbackMsg(null)}
+            className="p-0.5 rounded hover:bg-black/5 text-current opacity-70 hover:opacity-100"
+            aria-label="Đóng thông báo"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -267,8 +447,8 @@ export default function AdminUsersPage() {
               className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700 focus:outline-none focus:ring-1 focus:ring-primary-500"
             >
               <option value="ALL">Tất cả phòng ban</option>
-              {DEPARTMENTS_LIST.map((dept, idx) => (
-                <option key={idx} value={dept}>
+              {departmentNames.map((dept) => (
+                <option key={dept} value={dept}>
                   {dept}
                 </option>
               ))}
@@ -319,149 +499,183 @@ export default function AdminUsersPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredUsers.length > 0 ? (
-                filteredUsers.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="py-3.5 px-4">
-                      <div className="font-semibold text-slate-900">{u.fullName}</div>
-                      <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-                        {u.employeeId || `EMP-${String(u.id).padStart(4, '0')}`}
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <div className="font-medium text-slate-700">{u.username}</div>
-                      <div className="text-[11px] text-slate-400">{u.email}</div>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <Badge
-                        variant={
-                          u.role === 'ADMIN'
-                            ? 'danger'
-                            : u.role === 'MANAGER'
-                            ? 'purple'
-                            : u.role === 'AGENT'
-                            ? 'primary'
-                            : 'default'
-                        }
-                      >
-                        {u.role === 'ADMIN'
-                          ? 'Quản trị viên'
-                          : u.role === 'MANAGER'
-                          ? 'Quản lý'
-                          : u.role === 'AGENT'
-                          ? 'Kỹ thuật viên'
-                          : 'Người dùng'}
-                      </Badge>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className="font-medium text-slate-700 block">{u.department}</span>
-                      {u.phone && <span className="text-[11px] text-slate-400">{u.phone}</span>}
-                    </td>
-                    <td className="py-3.5 px-4">
-                      {u.approvalStatus === 'PENDING' ? (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 text-amber-700 border-amber-300">
-                          Chờ xét duyệt
-                        </span>
-                      ) : u.approvalStatus === 'REJECTED' ? (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border bg-slate-100 text-slate-600 border-slate-300">
-                          Bị từ chối
-                        </span>
-                      ) : (
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                            u.isActive
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-rose-50 text-rose-700 border-rose-200'
-                          }`}
+                filteredUsers.map((u) => {
+                  const isSelf = isSelfAccount(u);
+                  return (
+                    <tr key={u.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center space-x-1.5">
+                          <span className="font-semibold text-slate-900">{u.fullName}</span>
+                          {isSelf && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary-50 text-primary-700 border border-primary-200">
+                              Bạn
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                          {u.employeeId || `EMP-${String(u.id).padStart(4, '0')}`}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="font-medium text-slate-700">{u.username}</div>
+                        <div className="text-[11px] text-slate-400">{u.email}</div>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <Badge
+                          variant={
+                            u.role === 'ADMIN'
+                              ? 'danger'
+                              : u.role === 'MANAGER'
+                              ? 'purple'
+                              : u.role === 'AGENT'
+                              ? 'primary'
+                              : 'default'
+                          }
                         >
-                          {u.isActive ? 'Đang hoạt động' : 'Tạm khóa'}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
-                      {/* Special Actions for Pending Users */}
-                      {u.approvalStatus === 'PENDING' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const res = approveUser(u.id);
-                              showNotification(`Đã duyệt tài khoản cho "${u.fullName}"`);
-                            }}
-                            className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-2xs"
-                            title="Phê duyệt và kích hoạt tài khoản"
-                          >
-                            <UserCheck className="w-3.5 h-3.5" />
-                            <span>Duyệt</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const res = rejectUser(u.id);
-                              showNotification(`Đã từ chối tài khoản "${u.fullName}"`, 'error');
-                            }}
-                            className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg text-[11px] font-medium text-rose-600 hover:bg-rose-50 border border-rose-200 transition-colors"
-                            title="Từ chối phê duyệt"
-                          >
-                            <UserX className="w-3.5 h-3.5" />
-                            <span>Từ chối</span>
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          {/* Edit Button */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingUser(u);
-                              setEditForm({
-                                fullName: u.fullName,
-                                employeeId: u.employeeId || '',
-                                phone: u.phone || '',
-                                role: u.role,
-                                department: u.department,
-                                isActive: u.isActive,
-                              });
-                            }}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-primary-600 hover:bg-slate-100 transition-colors"
-                            title="Chỉnh sửa thông tin"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-
-                          {/* Reset Password Button */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResettingUser(u);
-                              setNewPasswordInput('password123');
-                            }}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition-colors"
-                            title="Đặt lại mật khẩu"
-                          >
-                            <KeyRound className="w-3.5 h-3.5" />
-                          </button>
-
-                          {/* Lock / Unlock Toggle */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const res = toggleUserStatus(u.id);
-                              showNotification(res.message);
-                            }}
-                            className={`p-1.5 rounded-lg transition-colors ${
+                          {u.role === 'ADMIN'
+                            ? 'Quản trị viên'
+                            : u.role === 'MANAGER'
+                            ? 'Quản lý'
+                            : u.role === 'AGENT'
+                            ? 'Kỹ thuật viên'
+                            : 'Người dùng'}
+                        </Badge>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className="font-medium text-slate-700 block">{u.department}</span>
+                        {u.phone && <span className="text-[11px] text-slate-400">{u.phone}</span>}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        {u.approvalStatus === 'PENDING' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 text-amber-700 border-amber-300">
+                            Chờ xét duyệt
+                          </span>
+                        ) : u.approvalStatus === 'REJECTED' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border bg-slate-100 text-slate-600 border-slate-300">
+                            Bị từ chối
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                               u.isActive
-                                ? 'text-rose-500 hover:bg-rose-50'
-                                : 'text-emerald-600 hover:bg-emerald-50'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-rose-50 text-rose-700 border-rose-200'
                             }`}
-                            title={u.isActive ? 'Khóa tài khoản' : 'Mở khóa tài khoản'}
                           >
-                            {u.isActive ? <Ban className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5" />}
-                          </button>
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                            {u.isActive ? 'Đang hoạt động' : 'Tạm khóa'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
+                        {/* Special Actions for Pending Users */}
+                        {u.approvalStatus === 'PENDING' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                approveUser(u.id, currentUser?.fullName || 'Quản trị viên');
+                                showNotification(`Đã duyệt tài khoản cho "${u.fullName}"`);
+                              }}
+                              className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-2xs"
+                              title="Phê duyệt và kích hoạt tài khoản"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>Duyệt</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                rejectUser(u.id);
+                                showNotification(`Đã từ chối tài khoản "${u.fullName}"`, 'error');
+                              }}
+                              className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg text-[11px] font-medium text-rose-600 hover:bg-rose-50 border border-rose-200 transition-colors"
+                              title="Từ chối phê duyệt"
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                              <span>Từ chối</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSelf}
+                              onClick={() => handleRequestDelete(u)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-35 disabled:cursor-not-allowed align-middle"
+                              title={isSelf ? 'Không thể xóa tài khoản đang đăng nhập' : 'Xóa tài khoản (UC11)'}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {/* Edit Button */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingUser(u);
+                                setEditForm({
+                                  fullName: u.fullName || '',
+                                  employeeId: u.employeeId || '',
+                                  phone: u.phone || '',
+                                  role: u.role || 'CUSTOMER',
+                                  department: u.department || departmentNames[0] || 'IT Operations & Hạ Tầng Mạng',
+                                  isActive: Boolean(u.isActive),
+                                });
+                              }}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-primary-600 hover:bg-slate-100 transition-colors"
+                              title="Chỉnh sửa thông tin"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+
+                            {/* Reset Password Button */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResettingUser(u);
+                                setNewPasswordInput('password123');
+                              }}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition-colors"
+                              title="Đặt lại mật khẩu"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                            </button>
+
+                            {/* Lock / Unlock Toggle */}
+                            <button
+                              type="button"
+                              disabled={isSelf && u.isActive}
+                              onClick={() => handleToggleLock(u)}
+                              className={`p-1.5 rounded-lg transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${
+                                u.isActive
+                                  ? 'text-rose-500 hover:bg-rose-50'
+                                  : 'text-emerald-600 hover:bg-emerald-50'
+                              }`}
+                              title={
+                                isSelf && u.isActive
+                                  ? 'Không thể tự khóa tài khoản đang đăng nhập'
+                                  : u.isActive
+                                  ? 'Khóa tài khoản'
+                                  : 'Mở khóa tài khoản'
+                              }
+                            >
+                              {u.isActive ? <Ban className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5" />}
+                            </button>
+
+                            {/* Delete User Button (UC11) */}
+                            <button
+                              type="button"
+                              disabled={isSelf}
+                              onClick={() => handleRequestDelete(u)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+                              title={isSelf ? 'Không thể tự xóa tài khoản đang đăng nhập' : 'Xóa tài khoản (UC11)'}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               ) : (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-400">
@@ -579,6 +793,7 @@ export default function AdminUsersPage() {
                   <input
                     type="text"
                     required
+                    minLength={6}
                     value={addForm.password}
                     onChange={(e) => setAddForm({ ...addForm, password: e.target.value })}
                     className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 font-mono"
@@ -612,8 +827,8 @@ export default function AdminUsersPage() {
                   onChange={(e) => setAddForm({ ...addForm, department: e.target.value })}
                   className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
                 >
-                  {DEPARTMENTS_LIST.map((dept, idx) => (
-                    <option key={idx} value={dept}>
+                  {departmentNames.map((dept) => (
+                    <option key={dept} value={dept}>
                       {dept}
                     </option>
                   ))}
@@ -654,7 +869,9 @@ export default function AdminUsersPage() {
                 </div>
                 <div>
                   <h3 className="font-bold text-slate-900 text-sm">Chỉnh Sửa Thông Tin Tài Khoản</h3>
-                  <span className="text-[11px] text-slate-400">Tài khoản: {editingUser.username}</span>
+                  <span className="text-[11px] text-slate-400">
+                    Tài khoản: {editingUser.username} {editingSelf ? '(Đang đăng nhập)' : ''}
+                  </span>
                 </div>
               </div>
               <button
@@ -703,8 +920,9 @@ export default function AdminUsersPage() {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Vai trò phân quyền</label>
                 <select
                   value={editForm.role}
+                  disabled={editingSelf}
                   onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}
-                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                 >
                   {ROLES_LIST.map((r) => (
                     <option key={r.value} value={r.value}>
@@ -712,6 +930,11 @@ export default function AdminUsersPage() {
                     </option>
                   ))}
                 </select>
+                {editingSelf && (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    Không thể tự thay đổi hoặc hạ quyền vai trò của tài khoản đang đăng nhập.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -721,8 +944,8 @@ export default function AdminUsersPage() {
                   onChange={(e) => setEditForm({ ...editForm, department: e.target.value })}
                   className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
                 >
-                  {DEPARTMENTS_LIST.map((dept, idx) => (
-                    <option key={idx} value={dept}>
+                  {departmentNames.map((dept) => (
+                    <option key={dept} value={dept}>
                       {dept}
                     </option>
                   ))}
@@ -730,12 +953,17 @@ export default function AdminUsersPage() {
               </div>
 
               <div className="pt-2 flex items-center justify-between">
-                <label className="flex items-center space-x-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <label
+                  className={`flex items-center space-x-2 text-xs font-semibold text-slate-700 ${
+                    editingSelf ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                  }`}
+                >
                   <input
                     type="checkbox"
                     checked={editForm.isActive}
+                    disabled={editingSelf}
                     onChange={(e) => setEditForm({ ...editForm, isActive: e.target.checked })}
-                    className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+                    className="rounded border-slate-300 text-primary-600 focus:ring-primary-500 disabled:cursor-not-allowed"
                   />
                   <span>Tài khoản đang hoạt động (Active)</span>
                 </label>
@@ -797,6 +1025,7 @@ export default function AdminUsersPage() {
                 <input
                   type="text"
                   required
+                  minLength={6}
                   value={newPasswordInput}
                   onChange={(e) => setNewPasswordInput(e.target.value)}
                   className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 font-mono"
@@ -816,6 +1045,76 @@ export default function AdminUsersPage() {
                 </Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Xác Nhận Xóa Tài Khoản (UC11) */}
+      {deletingUser && (
+        <div
+          onClick={() => setDeletingUser(null)}
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl p-6 shadow-2xl border border-slate-200 space-y-4"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center space-x-2.5">
+                <div className="p-2 bg-rose-50 text-rose-600 rounded-lg">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Xác Nhận Xóa Tài Khoản</h3>
+                  <span className="text-[11px] text-slate-400">Mã NV: {deletingUser.employeeId || deletingUser.id}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeletingUser(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs text-slate-600">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <div className="font-bold text-slate-900 text-sm">{deletingUser.fullName}</div>
+                <div className="text-slate-500">
+                  Tài khoản: <strong className="text-slate-700">{deletingUser.username}</strong> — {deletingUser.email}
+                </div>
+                <div className="text-slate-500">
+                  Phòng ban: <span className="text-slate-700 font-medium">{deletingUser.department}</span>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start space-x-2.5">
+                <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  Hành động này sẽ xóa vĩnh viễn tài khoản khỏi danh sách nhân sự trên hệ thống và thu hồi toàn bộ quyền đăng nhập. Bạn có chắc chắn muốn tiếp tục?
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-2 flex items-center justify-end space-x-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setDeletingUser(null)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                Hủy bỏ
+              </button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                icon={Trash2}
+                onClick={handleConfirmDelete}
+              >
+                Xác Nhận Xóa Tài Khoản
+              </Button>
+            </div>
           </div>
         </div>
       )}

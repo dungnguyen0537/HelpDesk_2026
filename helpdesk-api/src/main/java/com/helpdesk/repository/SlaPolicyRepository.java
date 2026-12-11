@@ -20,5 +20,7 @@ public interface SlaPolicyRepository extends JpaRepository<SlaPolicy, Long> {
 
     Optional<SlaPolicy> findByPriorityIdAndCategoryIsNull(Long priorityId);
 
+    Optional<SlaPolicy> findFirstByPriorityAndIsActiveTrueOrderByIdAsc(Priority priority);
+
     List<SlaPolicy> findByIsActiveTrue();
 }

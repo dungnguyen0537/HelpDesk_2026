@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Search,
   BookOpen,
@@ -28,12 +28,14 @@ import {
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
 import Badge from '../components/common/Badge';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { useKnowledgeStore } from '../store/knowledgeStore';
 
 export default function KnowledgeBasePage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const openedFromParamRef = useRef(null);
   const { user } = useAuthStore();
   const {
     articles,
@@ -57,7 +59,24 @@ export default function KnowledgeBasePage() {
   const [notification, setNotification] = useState(null);
 
   // Determine current active selected article from store
-  const selectedArticle = articles.find((a) => a.id === selectedArticleId) || null;
+  const selectedArticle =
+    selectedArticleId !== null
+      ? articles.find((a) => String(a.id) === String(selectedArticleId)) || null
+      : null;
+
+  useEffect(() => {
+    const articleParam = searchParams.get('article');
+    if (!articleParam) {
+      openedFromParamRef.current = null;
+      return;
+    }
+    const matched = articles.find((a) => String(a.id) === String(articleParam));
+    if (matched && openedFromParamRef.current !== String(matched.id)) {
+      openedFromParamRef.current = String(matched.id);
+      incrementViews(matched.id);
+      setSelectedArticleId(matched.id);
+    }
+  }, [searchParams, articles, incrementViews]);
 
   const isStaff = user?.role === 'ADMIN' || user?.role === 'AGENT' || user?.role === 'MANAGER';
 
@@ -79,6 +98,33 @@ export default function KnowledgeBasePage() {
   const handleOpenArticle = (art) => {
     incrementViews(art.id);
     setSelectedArticleId(art.id);
+  };
+
+  const handleCloseArticle = () => {
+    setSelectedArticleId(null);
+    if (searchParams.has('article')) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('article');
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
+
+  const handleArticleContentClick = (e) => {
+    const anchor = e.target.closest('a');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href') || '';
+    if (
+      href.startsWith('/') &&
+      !href.startsWith('//') &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      !e.altKey
+    ) {
+      e.preventDefault();
+      handleCloseArticle();
+      navigate(href);
+    }
   };
 
   const handleVote = (articleId, type) => {
@@ -138,20 +184,29 @@ export default function KnowledgeBasePage() {
     const title = deleteConfirmArticle.title;
     deleteArticle(deleteConfirmArticle.id);
 
-    if (selectedArticleId === deleteConfirmArticle.id) {
-      setSelectedArticleId(null);
+    if (String(selectedArticleId) === String(deleteConfirmArticle.id)) {
+      handleCloseArticle();
     }
     setDeleteConfirmArticle(null);
     showToast(`Đã xóa bài viết "${title}" khỏi hệ thống`, 'info');
   };
 
-  const copyArticleLink = () => {
-    navigator.clipboard.writeText(window.location.href);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+  const copyArticleLink = async () => {
+    if (!selectedArticle) return;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?article=${selectedArticle.id}`;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      }
+      setCopiedLink(true);
+      showToast('Đã sao chép liên kết bài viết vào bộ nhớ tạm');
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch (err) {
+      showToast('Không thể sao chép tự động, vui lòng sao chép từ thanh địa chỉ', 'info');
+    }
   };
 
-  // Helper to escape HTML entities first (prevents stored XSS), then format inline markdown safely
+  // Helper to escape HTML entities first (prevents stored XSS), then format inline markdown & safe links
   const renderInlineFormatted = (rawText) => {
     if (!rawText) return '';
     let formatted = String(rawText)
@@ -160,14 +215,51 @@ export default function KnowledgeBasePage() {
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
-    formatted = formatted.replace(
-      /`([^`]+)`/g,
-      '<code class="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-800 font-mono text-[11px] border border-slate-200 font-semibold">$1</code>'
-    );
-    formatted = formatted.replace(
-      /\*\*([^*]+)\*\*/g,
-      '<strong class="font-bold text-slate-900">$1</strong>'
-    );
+
+    const linkTokens = [];
+    formatted = formatted.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, rawUrl) => {
+      const trimmedUrl = rawUrl.trim();
+      if (/&(?:quot|#39|lt|gt);/.test(trimmedUrl)) {
+        return label;
+      }
+      const isRelative = trimmedUrl.startsWith('/') && !trimmedUrl.startsWith('//');
+      const isHttps = /^https:\/\//i.test(trimmedUrl);
+      if (!isRelative && !isHttps) {
+        return label;
+      }
+
+      let targetUrl = trimmedUrl;
+      if (
+        user?.role === 'CUSTOMER' &&
+        (targetUrl === '/profile' ||
+          targetUrl.startsWith('/profile?') ||
+          targetUrl.startsWith('/profile#'))
+      ) {
+        targetUrl = `/portal${targetUrl}`;
+      }
+
+      const token = `@@KB_LINK_${linkTokens.length}@@`;
+      linkTokens.push({ token, label, targetUrl, isHttps });
+      return token;
+    });
+
+    const applyInlineStyles = (str) =>
+      str
+        .replace(
+          /`([^`]+)`/g,
+          '<code class="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-800 font-mono text-[11px] border border-slate-200 font-semibold">$1</code>'
+        )
+        .replace(/\*\*([^*]+)\*\*/g, '<strong class="font-bold text-slate-900">$1</strong>');
+
+    formatted = applyInlineStyles(formatted);
+
+    linkTokens.forEach(({ token, label, targetUrl, isHttps }) => {
+      const styledLabel = applyInlineStyles(label);
+      const extAttrs = isHttps ? ' target="_blank" rel="noopener noreferrer"' : '';
+      const anchorHtml = `<a href="${targetUrl}"${extAttrs} class="text-primary-600 hover:text-primary-700 underline font-semibold">${styledLabel}</a>`;
+      formatted = formatted.replace(token, () => anchorHtml);
+    });
+
     return formatted;
   };
 
@@ -285,16 +377,28 @@ export default function KnowledgeBasePage() {
       );
     });
 
+    if (inCodeBlock && codeBuffer.length > 0) {
+      elements.push(
+        <div
+          key="code-unclosed"
+          className="my-3 p-4 rounded-xl bg-slate-950 text-emerald-400 font-mono text-xs overflow-x-auto border border-slate-800 shadow-inner"
+        >
+          <pre>{codeBuffer.join('\n')}</pre>
+        </div>
+      );
+    }
+
     return elements;
   };
 
   // Filter Articles
   const filteredArticles = articles.filter((art) => {
+    const q = searchTerm.toLowerCase();
     const matchesCategory = selectedCategory === 'ALL' || art.category === selectedCategory;
     const matchesSearch =
-      art.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      art.summary.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      art.categoryName.toLowerCase().includes(searchTerm.toLowerCase());
+      (art.title || '').toLowerCase().includes(q) ||
+      (art.summary || '').toLowerCase().includes(q) ||
+      (art.categoryName || '').toLowerCase().includes(q);
     return matchesCategory && matchesSearch;
   });
 
@@ -338,6 +442,7 @@ export default function KnowledgeBasePage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
             onClick={() => setSelectedCategory('ALL')}
             className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
               selectedCategory === 'ALL'
@@ -352,6 +457,7 @@ export default function KnowledgeBasePage() {
             return (
               <button
                 key={cat.id}
+                type="button"
                 onClick={() => setSelectedCategory(cat.id)}
                 className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                   selectedCategory === cat.id
@@ -473,6 +579,7 @@ export default function KnowledgeBasePage() {
                   {isStaff && (
                     <div className="flex items-center space-x-1" onClick={(e) => e.stopPropagation()}>
                       <button
+                        type="button"
                         onClick={(e) => handleStartEdit(art, e)}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-primary-600 hover:bg-primary-50 transition-colors"
                         title="Chỉnh sửa tài liệu"
@@ -480,6 +587,7 @@ export default function KnowledgeBasePage() {
                         <Edit2 className="w-4 h-4" />
                       </button>
                       <button
+                        type="button"
                         onClick={(e) => handleStartDelete(art, e)}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
                         title="Xóa tài liệu"
@@ -525,7 +633,7 @@ export default function KnowledgeBasePage() {
       {/* ARTICLE READER MODAL */}
       {selectedArticle && (
         <div
-          onClick={() => setSelectedArticleId(null)}
+          onClick={handleCloseArticle}
           className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
         >
           <div
@@ -544,6 +652,7 @@ export default function KnowledgeBasePage() {
                 {isStaff && (
                   <div className="flex items-center space-x-1 mr-2 border-r border-slate-200 pr-2">
                     <button
+                      type="button"
                       onClick={() => handleStartEdit(selectedArticle)}
                       className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-primary-50 hover:text-primary-700 transition-colors"
                       title="Chỉnh sửa tài liệu này"
@@ -552,6 +661,7 @@ export default function KnowledgeBasePage() {
                       <span>Sửa</span>
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleStartDelete(selectedArticle)}
                       className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-rose-600 bg-white border border-slate-200 hover:bg-rose-50 hover:text-rose-700 transition-colors"
                       title="Xóa tài liệu này"
@@ -562,6 +672,7 @@ export default function KnowledgeBasePage() {
                   </div>
                 )}
                 <button
+                  type="button"
                   onClick={copyArticleLink}
                   className="p-1.5 rounded-lg hover:text-slate-700 hover:bg-slate-200 transition-colors"
                   title="Sao chép liên kết bài viết"
@@ -569,7 +680,8 @@ export default function KnowledgeBasePage() {
                   {copiedLink ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <Share2 className="w-4 h-4" />}
                 </button>
                 <button
-                  onClick={() => setSelectedArticleId(null)}
+                  type="button"
+                  onClick={handleCloseArticle}
                   className="p-1.5 rounded-lg hover:text-rose-600 hover:bg-rose-50 transition-colors"
                   title="Đóng cửa sổ"
                 >
@@ -595,7 +707,7 @@ export default function KnowledgeBasePage() {
               </div>
 
               {/* Render formatted content */}
-              <div className="space-y-1 font-sans">
+              <div className="space-y-1 font-sans" onClick={handleArticleContentClick}>
                 {renderArticleBody(selectedArticle.content)}
               </div>
 
@@ -607,6 +719,7 @@ export default function KnowledgeBasePage() {
                 </div>
                 <div className="flex items-center space-x-2">
                   <button
+                    type="button"
                     onClick={() => handleVote(selectedArticle.id, 'up')}
                     disabled={Boolean(votedArticles[selectedArticle.id])}
                     className={`px-3 py-1.5 rounded-xl font-semibold flex items-center space-x-1.5 transition-all ${
@@ -619,6 +732,7 @@ export default function KnowledgeBasePage() {
                     <span>Hữu ích ({selectedArticle.likes})</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => handleVote(selectedArticle.id, 'down')}
                     disabled={Boolean(votedArticles[selectedArticle.id])}
                     className={`px-3 py-1.5 rounded-xl font-semibold flex items-center space-x-1.5 transition-all ${
@@ -646,7 +760,7 @@ export default function KnowledgeBasePage() {
                   variant="primary"
                   size="sm"
                   onClick={() => {
-                    setSelectedArticleId(null);
+                    handleCloseArticle();
                     if (user?.role === 'CUSTOMER') {
                       navigate('/portal/create-ticket');
                     } else {
@@ -669,6 +783,7 @@ export default function KnowledgeBasePage() {
             <div className="flex items-center justify-between p-4 border-b border-slate-200 bg-slate-50">
               <h3 className="font-bold text-sm text-slate-900">Thêm Bài Viết Hướng Dẫn Mới</h3>
               <button
+                type="button"
                 onClick={() => setShowAddModal(false)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 transition-colors"
               >
@@ -747,6 +862,7 @@ export default function KnowledgeBasePage() {
             <div className="flex items-center justify-between p-4 border-b border-slate-200 bg-slate-50">
               <h3 className="font-bold text-sm text-slate-900">Chỉnh Sửa Tài Liệu Hướng Dẫn</h3>
               <button
+                type="button"
                 onClick={() => setEditingArticle(null)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200 transition-colors"
               >

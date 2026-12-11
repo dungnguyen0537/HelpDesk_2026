@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Bell,
   Search,
@@ -13,18 +13,66 @@ import Breadcrumbs from './Breadcrumbs';
 import { useAuthStore } from '../../store/authStore';
 import { useAdminStore } from '../../store/adminStore';
 import { formatTimeAgo } from '../../utils/formatters';
+import { isBackendSession } from '../../api/axiosClient';
+import { authApi } from '../../api/authApi';
 
 export default function Header({ onOpenMobileSidebar }) {
   const { user, logout } = useAuthStore();
   const { notifications, markNotificationAsRead, markAllNotificationsAsRead } = useAdminStore();
   const navigate = useNavigate();
+  const location = useLocation();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState('');
 
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
+  const notifRef = useRef(null);
+  const profileRef = useRef(null);
 
-  const handleLogout = () => {
+  const unreadCount = (notifications || []).filter((n) => !n.isRead).length;
+
+  // Close open dropdowns on route changes
+  useEffect(() => {
+    setDropdownOpen(false);
+    setNotificationOpen(false);
+  }, [location.pathname, location.search]);
+
+  // Close open dropdowns on click-outside (mousedown) or Escape key
+  useEffect(() => {
+    if (!dropdownOpen && !notificationOpen) return;
+
+    const handleMouseDown = (event) => {
+      if (notifRef.current && !notifRef.current.contains(event.target)) {
+        setNotificationOpen(false);
+      }
+      if (profileRef.current && !profileRef.current.contains(event.target)) {
+        setDropdownOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setDropdownOpen(false);
+        setNotificationOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [dropdownOpen, notificationOpen]);
+
+  const handleLogout = async () => {
+    setDropdownOpen(false);
+    setNotificationOpen(false);
+    if (isBackendSession()) {
+      await Promise.race([
+        authApi.logout().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    }
     logout();
     navigate('/login');
   };
@@ -50,6 +98,7 @@ export default function Header({ onOpenMobileSidebar }) {
       {/* Left: Mobile Menu Button & Breadcrumbs */}
       <div className="flex items-center space-x-2 sm:space-x-4">
         <button
+          type="button"
           onClick={onOpenMobileSidebar}
           className="md:hidden p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
           title="Mở menu"
@@ -74,10 +123,11 @@ export default function Header({ onOpenMobileSidebar }) {
         </form>
 
         {/* Notifications */}
-        <div className="relative">
+        <div className="relative" ref={notifRef}>
           <button
+            type="button"
             onClick={() => {
-              setNotificationOpen(!notificationOpen);
+              setNotificationOpen((prev) => !prev);
               setDropdownOpen(false);
             }}
             className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors relative cursor-pointer"
@@ -106,8 +156,8 @@ export default function Header({ onOpenMobileSidebar }) {
                 )}
               </div>
               <div className="max-h-64 overflow-y-auto divide-y divide-slate-50">
-                {notifications.length > 0 ? (
-                  notifications.map((n) => (
+                {(notifications || []).length > 0 ? (
+                  (notifications || []).map((n) => (
                     <div
                       key={n.id}
                       onClick={() => {
@@ -146,10 +196,11 @@ export default function Header({ onOpenMobileSidebar }) {
         <div className="h-5 w-px bg-slate-200" />
 
         {/* User Dropdown */}
-        <div className="relative">
+        <div className="relative" ref={profileRef}>
           <button
+            type="button"
             onClick={() => {
-              setDropdownOpen(!dropdownOpen);
+              setDropdownOpen((prev) => !prev);
               setNotificationOpen(false);
             }}
             className="flex items-center space-x-2.5 p-1 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer text-left"
@@ -176,6 +227,7 @@ export default function Header({ onOpenMobileSidebar }) {
               </div>
 
               <button
+                type="button"
                 onClick={() => {
                   setDropdownOpen(false);
                   navigate('/profile');
@@ -188,6 +240,7 @@ export default function Header({ onOpenMobileSidebar }) {
 
               {user?.role === 'ADMIN' && (
                 <button
+                  type="button"
                   onClick={() => {
                     setDropdownOpen(false);
                     navigate('/admin/users');
@@ -202,6 +255,7 @@ export default function Header({ onOpenMobileSidebar }) {
               <div className="my-1 border-t border-slate-100" />
 
               <button
+                type="button"
                 onClick={handleLogout}
                 className="w-full px-4 py-2 text-xs text-rose-600 hover:bg-rose-50 flex items-center space-x-2 text-left"
               >

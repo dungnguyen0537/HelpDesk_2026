@@ -1,6 +1,7 @@
 package com.helpdesk.dto.user;
 
 import com.helpdesk.enums.UserRole;
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -12,6 +13,10 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class UpdateUserRequest {
+
+    @Email(message = "Định dạng email không hợp lệ")
+    @Size(max = 150, message = "Email tối đa 150 ký tự")
+    private String email;
 
     @Size(max = 150, message = "Họ và tên tối đa 150 ký tự")
     private String fullName;

@@ -6,6 +6,7 @@ import com.helpdesk.dto.ticket.TicketCommentRequest;
 import com.helpdesk.dto.ticket.TicketCommentResponse;
 import com.helpdesk.dto.ticket.TicketFilterCriteria;
 import com.helpdesk.dto.ticket.TicketResponse;
+import com.helpdesk.dto.ticket.UpdateTicketPriorityRequest;
 import com.helpdesk.dto.ticket.UpdateTicketStatusRequest;
 import com.helpdesk.entity.AgentProfile;
 import com.helpdesk.entity.Category;
@@ -73,6 +74,7 @@ public class TicketServiceImpl implements TicketService {
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
 
         Category category = categoryRepository.findById(request.getCategoryId())
+                .or(() -> categoryRepository.findByIsActiveTrue().stream().findFirst())
                 .orElseThrow(() -> new ResourceNotFoundException("Danh mục", "id", request.getCategoryId()));
 
         Priority priority = priorityRepository.findById(request.getPriorityId())
@@ -81,7 +83,7 @@ public class TicketServiceImpl implements TicketService {
         Department department = null;
         if (request.getDepartmentId() != null) {
             department = departmentRepository.findById(request.getDepartmentId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Phòng ban", "id", request.getDepartmentId()));
+                    .orElse(category.getDepartment());
         } else if (category.getDepartment() != null) {
             department = category.getDepartment();
         }
@@ -89,20 +91,18 @@ public class TicketServiceImpl implements TicketService {
         // Determine SLA policy
         SlaPolicy slaPolicy = slaPolicyRepository.findByCategoryAndPriority(category, priority)
                 .or(() -> slaPolicyRepository.findByPriorityAndCategoryIsNull(priority))
+                .or(() -> slaPolicyRepository.findFirstByPriorityAndIsActiveTrueOrderByIdAsc(priority))
                 .orElse(null);
 
         OffsetDateTime now = OffsetDateTime.now();
-        OffsetDateTime responseDeadline = null;
-        OffsetDateTime resolutionDeadline = null;
-
-        if (slaPolicy != null) {
-            if (slaPolicy.getFirstResponseTimeMinutes() != null && slaPolicy.getFirstResponseTimeMinutes() > 0) {
-                responseDeadline = now.plusMinutes(slaPolicy.getFirstResponseTimeMinutes());
-            }
-            if (slaPolicy.getResolutionTimeMinutes() != null && slaPolicy.getResolutionTimeMinutes() > 0) {
-                resolutionDeadline = now.plusMinutes(slaPolicy.getResolutionTimeMinutes());
-            }
-        }
+        int responseMinutes = (slaPolicy != null && slaPolicy.getFirstResponseTimeMinutes() != null && slaPolicy.getFirstResponseTimeMinutes() > 0)
+                ? slaPolicy.getFirstResponseTimeMinutes()
+                : defaultFirstResponseMinutes(priority.getCode());
+        int resolutionMinutes = (slaPolicy != null && slaPolicy.getResolutionTimeMinutes() != null && slaPolicy.getResolutionTimeMinutes() > 0)
+                ? slaPolicy.getResolutionTimeMinutes()
+                : defaultResolutionMinutes(priority.getCode());
+        OffsetDateTime responseDeadline = now.plusMinutes(responseMinutes);
+        OffsetDateTime resolutionDeadline = now.plusMinutes(resolutionMinutes);
 
         String ticketNumber = generateTicketNumber();
 
@@ -210,6 +210,21 @@ public class TicketServiceImpl implements TicketService {
         TicketStatus newStatus = request.getStatus();
 
         if (oldStatus != newStatus) {
+            boolean isCustomerReopen = currentUser.getRole() == UserRole.CUSTOMER
+                    && oldStatus == TicketStatus.RESOLVED
+                    && newStatus == TicketStatus.IN_PROGRESS;
+            long priorReopens = 0;
+            if (isCustomerReopen) {
+                List<TicketHistory> existingHistories = ticketHistoryRepository.findByTicketIdOrderByCreatedAtDesc(ticket.getId());
+                if (existingHistories != null) {
+                    priorReopens = existingHistories.stream()
+                            .filter(h -> "status".equals(h.getFieldName())
+                                    && TicketStatus.RESOLVED.name().equals(h.getOldValue())
+                                    && TicketStatus.IN_PROGRESS.name().equals(h.getNewValue()))
+                            .count();
+                }
+            }
+
             ticket.setStatus(newStatus);
             OffsetDateTime now = OffsetDateTime.now();
 
@@ -261,6 +276,46 @@ public class TicketServiceImpl implements TicketService {
                     .build();
             ticketHistoryRepository.save(history);
 
+            // Automatic P1 (URGENT) escalation on 3rd customer reopen
+            if (isCustomerReopen && (priorReopens + 1) >= 3) {
+                priorityRepository.findByCodeIgnoreCase("URGENT").ifPresent(urgentPriority -> {
+                    Priority prevPriority = ticket.getPriority();
+                    String prevCode = prevPriority != null ? prevPriority.getCode() : null;
+                    boolean prioChanged = prevPriority == null || !prevPriority.getId().equals(urgentPriority.getId());
+
+                    ticket.setPriority(urgentPriority);
+                    SlaPolicy escalatedSla = Optional.ofNullable(ticket.getCategory())
+                            .flatMap(cat -> slaPolicyRepository.findByCategoryAndPriority(cat, urgentPriority))
+                            .or(() -> slaPolicyRepository.findByPriorityAndCategoryIsNull(urgentPriority))
+                            .or(() -> slaPolicyRepository.findFirstByPriorityAndIsActiveTrueOrderByIdAsc(urgentPriority))
+                            .orElse(null);
+                    ticket.setSlaPolicy(escalatedSla);
+
+                    int respMins = (escalatedSla != null && escalatedSla.getFirstResponseTimeMinutes() != null && escalatedSla.getFirstResponseTimeMinutes() > 0)
+                            ? escalatedSla.getFirstResponseTimeMinutes()
+                            : defaultFirstResponseMinutes("URGENT");
+                    int resMins = (escalatedSla != null && escalatedSla.getResolutionTimeMinutes() != null && escalatedSla.getResolutionTimeMinutes() > 0)
+                            ? escalatedSla.getResolutionTimeMinutes()
+                            : defaultResolutionMinutes("URGENT");
+
+                    ticket.setSlaResponseDeadline(now.plusMinutes(respMins));
+                    ticket.setSlaResolutionDeadline(now.plusMinutes(resMins));
+                    ticket.setSlaResolutionBreached(false);
+
+                    if (prioChanged) {
+                        TicketHistory escalationHistory = TicketHistory.builder()
+                                .ticket(ticket)
+                                .changedBy(currentUser)
+                                .fieldName("priority")
+                                .oldValue(prevCode)
+                                .newValue(urgentPriority.getCode())
+                                .action(TicketHistoryAction.ESCALATED)
+                                .build();
+                        ticketHistoryRepository.save(escalationHistory);
+                    }
+                });
+            }
+
             // If note provided, add comment
             if (StringUtils.hasText(request.getSolutionNote())) {
                 TicketComment comment = TicketComment.builder()
@@ -279,6 +334,104 @@ public class TicketServiceImpl implements TicketService {
 
     @Override
     @Transactional
+    public TicketResponse updatePriority(Long id, UpdateTicketPriorityRequest request, String currentUsername) {
+        Ticket ticket = ticketRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Ticket", "id", id));
+
+        User currentUser = userRepository.findByUsername(currentUsername)
+                .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
+
+        if (currentUser.getRole() == UserRole.CUSTOMER) {
+            throw new ForbiddenException("Khách hàng không có quyền cập nhật mức độ ưu tiên của ticket");
+        }
+
+        if (request == null || (request.getPriorityId() == null && !StringUtils.hasText(request.getPriorityCode()))) {
+            throw new BadRequestException("Vui lòng cung cấp priorityId hoặc priorityCode hợp lệ");
+        }
+
+        Priority newPriority;
+        if (request.getPriorityId() != null) {
+            newPriority = priorityRepository.findById(request.getPriorityId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Mức độ ưu tiên", "id", request.getPriorityId()));
+        } else {
+            String normalizedCode = normalizePriorityCode(request.getPriorityCode());
+            newPriority = priorityRepository.findByCodeIgnoreCase(normalizedCode)
+                    .orElseThrow(() -> new ResourceNotFoundException("Mức độ ưu tiên", "code", normalizedCode));
+        }
+
+        Priority oldPriority = ticket.getPriority();
+        String oldPriorityCode = oldPriority != null ? oldPriority.getCode() : null;
+        boolean priorityChanged = oldPriority == null || !oldPriority.getId().equals(newPriority.getId());
+
+        ticket.setPriority(newPriority);
+
+        SlaPolicy slaPolicy = Optional.ofNullable(ticket.getCategory())
+                .flatMap(cat -> slaPolicyRepository.findByCategoryAndPriority(cat, newPriority))
+                .or(() -> slaPolicyRepository.findByPriorityAndCategoryIsNull(newPriority))
+                .or(() -> slaPolicyRepository.findFirstByPriorityAndIsActiveTrueOrderByIdAsc(newPriority))
+                .orElse(null);
+        ticket.setSlaPolicy(slaPolicy);
+
+        OffsetDateTime now = OffsetDateTime.now();
+        boolean isTerminal = ticket.getStatus() == TicketStatus.RESOLVED
+                || ticket.getStatus() == TicketStatus.CLOSED
+                || ticket.getStatus() == TicketStatus.CANCELLED;
+        OffsetDateTime baseTime = !isTerminal
+                ? now
+                : (ticket.getCreatedAt() != null ? ticket.getCreatedAt() : now);
+
+        int responseMinutes = (slaPolicy != null && slaPolicy.getFirstResponseTimeMinutes() != null && slaPolicy.getFirstResponseTimeMinutes() > 0)
+                ? slaPolicy.getFirstResponseTimeMinutes()
+                : defaultFirstResponseMinutes(newPriority.getCode());
+        int resolutionMinutes = (slaPolicy != null && slaPolicy.getResolutionTimeMinutes() != null && slaPolicy.getResolutionTimeMinutes() > 0)
+                ? slaPolicy.getResolutionTimeMinutes()
+                : defaultResolutionMinutes(newPriority.getCode());
+
+        OffsetDateTime responseDeadline = baseTime.plusMinutes(responseMinutes);
+        OffsetDateTime resolutionDeadline = baseTime.plusMinutes(resolutionMinutes);
+        ticket.setSlaResponseDeadline(responseDeadline);
+        ticket.setSlaResolutionDeadline(resolutionDeadline);
+
+        if (ticket.getFirstRespondedAt() != null) {
+            ticket.setSlaResponseBreached(ticket.getFirstRespondedAt().isAfter(responseDeadline));
+        } else if (!isTerminal) {
+            ticket.setSlaResponseBreached(now.isAfter(responseDeadline));
+        }
+
+        if (ticket.getResolvedAt() != null) {
+            ticket.setSlaResolutionBreached(ticket.getResolvedAt().isAfter(resolutionDeadline));
+        } else if (!isTerminal) {
+            ticket.setSlaResolutionBreached(now.isAfter(resolutionDeadline));
+        }
+
+        if (priorityChanged) {
+            TicketHistory history = TicketHistory.builder()
+                    .ticket(ticket)
+                    .changedBy(currentUser)
+                    .fieldName("priority")
+                    .oldValue(oldPriorityCode)
+                    .newValue(newPriority.getCode())
+                    .action(TicketHistoryAction.UPDATED)
+                    .build();
+            ticketHistoryRepository.save(history);
+
+            if (StringUtils.hasText(request.getNote())) {
+                TicketComment comment = TicketComment.builder()
+                        .ticket(ticket)
+                        .user(currentUser)
+                        .content("[Cập nhật mức độ ưu tiên sang " + newPriority.getCode() + "]: " + request.getNote())
+                        .isInternal(true)
+                        .build();
+                ticketCommentRepository.save(comment);
+            }
+        }
+
+        Ticket savedTicket = ticketRepository.save(ticket);
+        return DtoMapper.toTicketResponse(savedTicket);
+    }
+
+    @Override
+    @Transactional
     public TicketResponse assignTicket(Long id, AssignTicketRequest request, String currentUsername) {
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", "id", id));
@@ -290,6 +443,38 @@ public class TicketServiceImpl implements TicketService {
             throw new ForbiddenException("Khách hàng không có quyền phân công ticket");
         }
 
+        User oldAssignee = ticket.getAssignee();
+        boolean isTicketActive = ticket.getStatus() != TicketStatus.RESOLVED
+                && ticket.getStatus() != TicketStatus.CLOSED
+                && ticket.getStatus() != TicketStatus.CANCELLED;
+
+        if (request == null || request.getAssigneeId() == null) {
+            if (oldAssignee != null) {
+                ticket.setAssignee(null);
+                if (ticket.getStatus() == TicketStatus.ASSIGNED) {
+                    ticket.setStatus(TicketStatus.NEW);
+                }
+                if (isTicketActive) {
+                    agentProfileRepository.findByUserId(oldAssignee.getId()).ifPresent(oldProfile -> {
+                        int count = oldProfile.getCurrentTicketCount() != null ? oldProfile.getCurrentTicketCount() : 0;
+                        oldProfile.setCurrentTicketCount(Math.max(0, count - 1));
+                        agentProfileRepository.save(oldProfile);
+                    });
+                }
+                TicketHistory history = TicketHistory.builder()
+                        .ticket(ticket)
+                        .changedBy(currentUser)
+                        .fieldName("assignee_id")
+                        .oldValue(oldAssignee.getFullName())
+                        .newValue("Chưa phân công")
+                        .action(TicketHistoryAction.ASSIGNED)
+                        .build();
+                ticketHistoryRepository.save(history);
+            }
+            Ticket savedUnassigned = ticketRepository.save(ticket);
+            return DtoMapper.toTicketResponse(savedUnassigned);
+        }
+
         User assignee = userRepository.findById(request.getAssigneeId())
                 .orElseThrow(() -> new ResourceNotFoundException("Kỹ thuật viên", "id", request.getAssigneeId()));
 
@@ -297,18 +482,12 @@ public class TicketServiceImpl implements TicketService {
             throw new BadRequestException("Chỉ có thể phân công cho nhân viên kỹ thuật / quản lý đang hoạt động");
         }
 
-        User oldAssignee = ticket.getAssignee();
         boolean isSameAssignee = oldAssignee != null && oldAssignee.getId().equals(assignee.getId());
         ticket.setAssignee(assignee);
 
         if (ticket.getStatus() == TicketStatus.NEW) {
             ticket.setStatus(TicketStatus.ASSIGNED);
         }
-
-        // Update agent profile active ticket counts accurately on assignment/reassignment
-        boolean isTicketActive = ticket.getStatus() != TicketStatus.RESOLVED
-                && ticket.getStatus() != TicketStatus.CLOSED
-                && ticket.getStatus() != TicketStatus.CANCELLED;
 
         if (!isSameAssignee && isTicketActive) {
             if (oldAssignee != null) {
@@ -368,6 +547,19 @@ public class TicketServiceImpl implements TicketService {
         boolean isInternal = Boolean.TRUE.equals(request.getIsInternal());
         if (currentUser.getRole() == UserRole.CUSTOMER) {
             isInternal = false;
+            if (ticket.getStatus() == TicketStatus.PENDING) {
+                ticket.setStatus(TicketStatus.IN_PROGRESS);
+                ticketRepository.save(ticket);
+                TicketHistory resumeHistory = TicketHistory.builder()
+                        .ticket(ticket)
+                        .changedBy(currentUser)
+                        .fieldName("status")
+                        .oldValue(TicketStatus.PENDING.name())
+                        .newValue(TicketStatus.IN_PROGRESS.name())
+                        .action(TicketHistoryAction.STATUS_CHANGED)
+                        .build();
+                ticketHistoryRepository.save(resumeHistory);
+            }
         }
 
         // If agent responded publicly for first time, update firstRespondedAt
@@ -484,6 +676,44 @@ public class TicketServiceImpl implements TicketService {
             }
 
             return cb.and(predicates.toArray(new Predicate[0]));
+        };
+    }
+
+    private String normalizePriorityCode(String rawCode) {
+        if (!StringUtils.hasText(rawCode)) {
+            return "";
+        }
+        String code = rawCode.trim().toUpperCase();
+        return switch (code) {
+            case "P1" -> "URGENT";
+            case "P2" -> "HIGH";
+            case "P3" -> "MEDIUM";
+            case "P4" -> "LOW";
+            default -> code;
+        };
+    }
+
+    private int defaultFirstResponseMinutes(String priorityCode) {
+        if (priorityCode == null) {
+            return 60;
+        }
+        return switch (priorityCode.toUpperCase()) {
+            case "URGENT" -> 15;
+            case "HIGH" -> 30;
+            case "LOW" -> 120;
+            default -> 60;
+        };
+    }
+
+    private int defaultResolutionMinutes(String priorityCode) {
+        if (priorityCode == null) {
+            return 480;
+        }
+        return switch (priorityCode.toUpperCase()) {
+            case "URGENT" -> 120;
+            case "HIGH" -> 240;
+            case "LOW" -> 1440;
+            default -> 480;
         };
     }
 

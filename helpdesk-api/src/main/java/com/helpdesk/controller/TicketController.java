@@ -8,6 +8,7 @@ import com.helpdesk.dto.ticket.TicketCommentRequest;
 import com.helpdesk.dto.ticket.TicketCommentResponse;
 import com.helpdesk.dto.ticket.TicketFilterCriteria;
 import com.helpdesk.dto.ticket.TicketResponse;
+import com.helpdesk.dto.ticket.UpdateTicketPriorityRequest;
 import com.helpdesk.dto.ticket.UpdateTicketStatusRequest;
 import com.helpdesk.service.DashboardService;
 import com.helpdesk.service.TicketService;
@@ -98,6 +99,27 @@ public class TicketController {
             @Valid @RequestBody UpdateTicketStatusRequest request,
             @AuthenticationPrincipal UserDetails userDetails) {
         return updateStatusPatch(id, request, userDetails);
+    }
+
+    @PatchMapping("/{id}/priority")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
+    @Operation(summary = "Cập nhật mức độ ưu tiên và tính lại SLA cho ticket")
+    public ResponseEntity<ApiResponse<TicketResponse>> updatePriorityPatch(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateTicketPriorityRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        TicketResponse response = ticketService.updatePriority(id, request, userDetails.getUsername());
+        return ResponseEntity.ok(ApiResponse.success("Cập nhật mức độ ưu tiên và SLA thành công", response));
+    }
+
+    @PutMapping("/{id}/priority")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
+    @Operation(summary = "Cập nhật mức độ ưu tiên và tính lại SLA cho ticket (PUT)")
+    public ResponseEntity<ApiResponse<TicketResponse>> updatePriorityPut(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateTicketPriorityRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return updatePriorityPatch(id, request, userDetails);
     }
 
     @PatchMapping("/{id}/assign")

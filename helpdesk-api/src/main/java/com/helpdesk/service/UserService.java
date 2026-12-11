@@ -14,6 +14,8 @@ public interface UserService {
 
     List<UserResponse> getAllUsersList();
 
+    List<UserResponse> getActiveAgents();
+
     UserResponse createUser(CreateUserRequest request);
 
     UserResponse updateUser(Long id, UpdateUserRequest request);

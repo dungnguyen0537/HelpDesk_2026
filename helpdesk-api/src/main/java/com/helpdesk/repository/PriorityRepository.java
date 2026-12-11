@@ -12,6 +12,8 @@ public interface PriorityRepository extends JpaRepository<Priority, Long> {
 
     Optional<Priority> findByCode(String code);
 
+    Optional<Priority> findByCodeIgnoreCase(String code);
+
     boolean existsByCode(String code);
 
     List<Priority> findByIsActiveTrueOrderByLevelWeightAsc();

@@ -25,38 +25,46 @@ public class DashboardServiceImpl implements DashboardService {
     @Transactional(readOnly = true)
     public DashboardStatisticsResponse getStatistics() {
         long totalTickets = ticketRepository.count();
-        long pendingTickets = ticketRepository.countByStatus(TicketStatus.PENDING);
+        long pendingTickets = ticketRepository.countByStatusIn(
+                List.of(TicketStatus.NEW, TicketStatus.ASSIGNED, TicketStatus.PENDING)
+        );
         long inProgressTickets = ticketRepository.countByStatus(TicketStatus.IN_PROGRESS);
         long resolvedTickets = ticketRepository.countByStatus(TicketStatus.RESOLVED);
         long closedTickets = ticketRepository.countByStatus(TicketStatus.CLOSED);
         long urgentTickets = ticketRepository.countByPriorityCode("URGENT");
         long highPriorityTickets = ticketRepository.countByPriorityCode("HIGH");
-        long breachedTickets = ticketRepository.countBySlaResolutionBreachedTrue();
+        long breachedTickets = ticketRepository.countBreachedTickets();
 
         long totalUsers = userRepository.count();
         long totalAgents = userRepository.countByRole(UserRole.AGENT);
 
         Map<String, Long> statusMap = new HashMap<>();
         List<Object[]> statusCounts = ticketRepository.countTicketsGroupedByStatus();
-        for (Object[] row : statusCounts) {
-            if (row[0] != null) {
-                statusMap.put(row[0].toString(), (Long) row[1]);
+        if (statusCounts != null) {
+            for (Object[] row : statusCounts) {
+                if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                    statusMap.merge(row[0].toString(), ((Number) row[1]).longValue(), Long::sum);
+                }
             }
         }
 
         Map<String, Long> priorityMap = new HashMap<>();
         List<Object[]> priorityCounts = ticketRepository.countTicketsGroupedByPriority();
-        for (Object[] row : priorityCounts) {
-            if (row[0] != null) {
-                priorityMap.put(row[0].toString(), (Long) row[1]);
+        if (priorityCounts != null) {
+            for (Object[] row : priorityCounts) {
+                if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                    priorityMap.merge(row[0].toString(), ((Number) row[1]).longValue(), Long::sum);
+                }
             }
         }
 
         Map<String, Long> categoryMap = new HashMap<>();
         List<Object[]> categoryCounts = ticketRepository.countTicketsGroupedByCategory();
-        for (Object[] row : categoryCounts) {
-            if (row[0] != null) {
-                categoryMap.put(row[0].toString(), (Long) row[1]);
+        if (categoryCounts != null) {
+            for (Object[] row : categoryCounts) {
+                if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                    categoryMap.merge(row[0].toString(), ((Number) row[1]).longValue(), Long::sum);
+                }
             }
         }
 

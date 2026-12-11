@@ -65,13 +65,16 @@ public interface TicketRepository extends JpaRepository<Ticket, Long>, JpaSpecif
 
     long countBySlaResponseBreachedTrue();
 
+    @Query("SELECT COUNT(t) FROM Ticket t WHERE t.slaResolutionBreached = true OR t.slaResponseBreached = true")
+    long countBreachedTickets();
+
     @Query("SELECT t.status, COUNT(t) FROM Ticket t GROUP BY t.status")
     List<Object[]> countTicketsGroupedByStatus();
 
-    @Query("SELECT t.priority.name, COUNT(t) FROM Ticket t GROUP BY t.priority.name")
+    @Query("SELECT COALESCE(p.name, 'Chưa phân loại'), COUNT(t) FROM Ticket t LEFT JOIN t.priority p GROUP BY COALESCE(p.name, 'Chưa phân loại')")
     List<Object[]> countTicketsGroupedByPriority();
 
-    @Query("SELECT t.category.name, COUNT(t) FROM Ticket t GROUP BY t.category.name")
+    @Query("SELECT COALESCE(c.name, 'Chưa phân loại'), COUNT(t) FROM Ticket t LEFT JOIN t.category c GROUP BY COALESCE(c.name, 'Chưa phân loại')")
     List<Object[]> countTicketsGroupedByCategory();
 
     @Query("SELECT COUNT(t) FROM Ticket t WHERE t.assignee.id = :assigneeId AND t.status IN :activeStatuses")

@@ -15,11 +15,15 @@ export function ProtectedRoute({ children, allowedRoles }) {
     // Khách hàng / User tuyệt đối không được vào trang quản trị,
     // nhưng nếu mở đúng link chi tiết phiếu hoặc hồ sơ thì chuyển về đúng route của Portal
     if (user?.role === 'CUSTOMER') {
+      const search = location.search || '';
       if (location.pathname.startsWith('/tickets/') && location.pathname !== '/tickets/new') {
-        return <Navigate to={`/portal${location.pathname}`} replace />;
+        return <Navigate to={`/portal${location.pathname}${search}`} replace />;
+      }
+      if (location.pathname === '/knowledge-base') {
+        return <Navigate to={`/portal/faq${search}`} replace />;
       }
       if (location.pathname === '/profile') {
-        return <Navigate to="/portal/profile" replace />;
+        return <Navigate to={`/portal/profile${search}`} replace />;
       }
       return <Navigate to="/portal" replace />;
     }

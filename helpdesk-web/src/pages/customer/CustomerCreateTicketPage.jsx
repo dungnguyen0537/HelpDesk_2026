@@ -1,14 +1,12 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
-  PlusCircle,
   Upload,
   AlertCircle,
   CheckCircle2,
   FileText,
   X,
   ArrowRight,
-  ShieldCheck,
   Laptop,
   Wifi,
   FileCode2,
@@ -16,15 +14,193 @@ import {
   MapPin,
   Clock,
   ChevronLeft,
+  ChevronDown,
+  ChevronUp,
   AlertTriangle,
   Zap,
   Users,
   User as UserIcon,
   Globe,
+  BookOpen,
+  Eye,
+  ThumbsUp,
 } from 'lucide-react';
 import Button from '../../components/common/Button';
 import { useTicketStore, calculatePriorityMatrix } from '../../store/ticketStore';
 import { useAuthStore } from '../../store/authStore';
+import { useKnowledgeStore } from '../../store/knowledgeStore';
+import { isBackendSession } from '../../api/axiosClient';
+
+const KB_STOP_WORDS = new Set([
+  'của',
+  'và',
+  'các',
+  'cho',
+  'tại',
+  'bị',
+  'có',
+  'là',
+  'được',
+  'không',
+  'trong',
+  'với',
+  'khi',
+  'này',
+  'nhưng',
+  'vẫn',
+  'cần',
+  'xin',
+  'em',
+  'tôi',
+  'mình',
+  'trên',
+  'dưới',
+  'vào',
+  'ra',
+  'từ',
+  'đến',
+  'một',
+  'nhiều',
+]);
+
+function normalizeKbText(text) {
+  return (text || '')
+    .toLowerCase()
+    .normalize('NFC')
+    .replace(/wi-fi/g, 'wifi');
+}
+
+function tokenizeKbQuery(normalizedText, removeStopWords = true) {
+  const rawTokens = normalizedText
+    .split(/[\s,.;:!?()[\]{}"'`/\\|+\-=<>~@#$%^&*]+/)
+    .filter((t) => t.length >= 2);
+  if (!removeStopWords) return rawTokens;
+  const filtered = rawTokens.filter((t) => !KB_STOP_WORDS.has(t));
+  return filtered.length > 0 ? filtered : rawTokens;
+}
+
+function renderFormattedInline(line) {
+  if (!line) return null;
+  const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold text-slate-900">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 rounded bg-slate-100 text-primary-700 font-mono text-[11px] border border-slate-200"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (linkMatch) {
+      const label = linkMatch[1];
+      const rawUrl = linkMatch[2].trim();
+      if (rawUrl.startsWith('/') && !rawUrl.startsWith('//')) {
+        const mappedPath = rawUrl === '/profile' ? '/portal/profile' : rawUrl;
+        return (
+          <Link
+            key={idx}
+            to={mappedPath}
+            className="text-primary-600 hover:text-primary-700 font-semibold underline"
+          >
+            {label}
+          </Link>
+        );
+      }
+      if (rawUrl.startsWith('https://')) {
+        return (
+          <a
+            key={idx}
+            href={rawUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-primary-600 hover:text-primary-700 font-semibold underline"
+          >
+            {label}
+          </a>
+        );
+      }
+      return <React.Fragment key={idx}>{label}</React.Fragment>;
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function renderKbContent(content) {
+  if (!content) return null;
+  const lines = content.split('\n');
+  const elements = [];
+  let inCodeBlock = false;
+  let codeBuffer = [];
+
+  lines.forEach((line, index) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      if (inCodeBlock) {
+        elements.push(
+          <pre
+            key={`code-${index}`}
+            className="p-3.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-xs overflow-x-auto my-2"
+          >
+            {codeBuffer.join('\n')}
+          </pre>
+        );
+        codeBuffer = [];
+        inCodeBlock = false;
+      } else {
+        inCodeBlock = true;
+      }
+      return;
+    }
+
+    if (inCodeBlock) {
+      codeBuffer.push(line);
+      return;
+    }
+
+    if (!trimmed) {
+      elements.push(<div key={`sp-${index}`} className="h-1.5" />);
+      return;
+    }
+
+    if (trimmed.startsWith('### ')) {
+      elements.push(
+        <h4 key={`h-${index}`} className="text-sm font-bold text-slate-900 pt-2">
+          {trimmed.slice(4)}
+        </h4>
+      );
+      return;
+    }
+
+    elements.push(
+      <p key={`p-${index}`} className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+        {renderFormattedInline(line)}
+      </p>
+    );
+  });
+
+  if (codeBuffer.length > 0) {
+    elements.push(
+      <pre
+        key="code-tail"
+        className="p-3.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-xs overflow-x-auto my-2"
+      >
+        {codeBuffer.join('\n')}
+      </pre>
+    );
+  }
+
+  return elements;
+}
 
 export default function CustomerCreateTicketPage() {
   const navigate = useNavigate();
@@ -73,12 +249,114 @@ export default function CustomerCreateTicketPage() {
     phone: '0912.345.678',
   });
 
+  useEffect(() => {
+    const paramCat = searchParams.get('category');
+    if (paramCat) {
+      const found = categories.find((c) => c.id === paramCat);
+      if (found) {
+        setFormData((prev) =>
+          prev.category === found.id
+            ? prev
+            : {
+                ...prev,
+                category: found.id,
+                subCategory: found.subCategories[0] || '',
+              }
+        );
+      }
+    }
+  }, [searchParams]);
+
   const fileInputRef = useRef(null);
   const [attachments, setAttachments] = useState([]);
   const [fileError, setFileError] = useState('');
+  const [submitError, setSubmitError] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdTicket, setCreatedTicket] = useState(null);
+
+  // Smart Knowledge Base Auto-Deflection states
+  const kbArticles = useKnowledgeStore((s) => s.articles);
+  const incrementViews = useKnowledgeStore((s) => s.incrementViews);
+  const voteArticle = useKnowledgeStore((s) => s.voteArticle);
+  const [isKbBoxOpen, setIsKbBoxOpen] = useState(true);
+  const [previewArticleId, setPreviewArticleId] = useState(null);
+
+  const previewArticle = useMemo(
+    () => (kbArticles || []).find((a) => a.id === previewArticleId) || null,
+    [kbArticles, previewArticleId]
+  );
+
+  useEffect(() => {
+    if (!previewArticleId) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setPreviewArticleId(null);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [previewArticleId]);
+
+  const suggestedArticles = useMemo(() => {
+    const trimmedTitle = (formData.title || '').trim();
+    if (trimmedTitle.length < 3 || !Array.isArray(kbArticles) || kbArticles.length === 0) {
+      return [];
+    }
+
+    const normTitleQuery = normalizeKbText(trimmedTitle);
+    const normDescQuery = normalizeKbText(formData.description || '');
+    const uniqueTitleTokens = Array.from(new Set(tokenizeKbQuery(normTitleQuery, true)));
+    const titleTokenSet = new Set(uniqueTitleTokens);
+    const uniqueDescTokens = Array.from(
+      new Set(tokenizeKbQuery(normDescQuery, true).filter((t) => !titleTokenSet.has(t)))
+    );
+
+    const scored = kbArticles
+      .map((art) => {
+        const artTitle = normalizeKbText(art.title);
+        const artSummary = normalizeKbText(art.summary);
+        const artCategory = normalizeKbText(art.categoryName);
+        const artTitleWordSet = new Set(tokenizeKbQuery(artTitle, false));
+        const artSummaryWordSet = new Set(tokenizeKbQuery(artSummary, false));
+        const artCatWordSet = new Set(tokenizeKbQuery(artCategory, false));
+
+        let score = 0;
+
+        if (artTitle.includes(normTitleQuery)) score += 12;
+        if (artSummary.includes(normTitleQuery)) score += 8;
+
+        uniqueTitleTokens.forEach((tok) => {
+          if (tok.length === 2) {
+            if (artTitleWordSet.has(tok)) score += 4;
+            if (artSummaryWordSet.has(tok)) score += 2;
+            if (artCatWordSet.has(tok)) score += 1;
+          } else {
+            if (artTitle.includes(tok)) score += 4;
+            if (artSummary.includes(tok)) score += 2;
+            if (artCategory.includes(tok)) score += 1;
+          }
+        });
+
+        uniqueDescTokens.forEach((tok) => {
+          if (tok.length === 2) {
+            if (artTitleWordSet.has(tok)) score += 2;
+            if (artSummaryWordSet.has(tok)) score += 1;
+          } else {
+            if (artTitle.includes(tok)) score += 2;
+            if (artSummary.includes(tok)) score += 1;
+          }
+        });
+
+        return { art, score };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score || (b.art.views || 0) - (a.art.views || 0))
+      .slice(0, 3)
+      .map((item) => item.art);
+
+    return scored;
+  }, [formData.title, formData.description, kbArticles]);
 
   const { tickets, createTicketAsync } = useTicketStore();
   const { user } = useAuthStore();
@@ -132,10 +410,11 @@ export default function CustomerCreateTicketPage() {
   const activeCategoryObj = categories.find((c) => c.id === formData.category);
   const activeCategoryName = (activeCategoryObj?.name || '').toLowerCase();
   const existingCategoryTicket = user
-    ? tickets.find((t) => {
+    ? (tickets || []).find((t) => {
         const userEmail = (user.email || '').toLowerCase().trim();
         const userUsername = (user.username || '').toLowerCase().trim();
         const isOwnTicket =
+          (t.creatorId && user.id && (!isBackendSession() || t.backendId) && Number(t.creatorId) === Number(user.id)) ||
           (userEmail && (t.creatorEmail || '').toLowerCase().trim() === userEmail) ||
           (userUsername && (t.creatorUsername || '').toLowerCase().trim() === userUsername);
         if (!isOwnTicket) return false;
@@ -228,8 +507,24 @@ export default function CustomerCreateTicketPage() {
     setAttachments((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const handleOpenPreviewArticle = (art) => {
+    if (incrementViews) {
+      incrementViews(art.id);
+    }
+    setPreviewArticleId(art.id);
+  };
+
+  const handleSelfResolved = () => {
+    if (previewArticle && voteArticle) {
+      voteArticle(previewArticle.id, 'up');
+    }
+    setPreviewArticleId(null);
+    navigate('/portal');
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setSubmitError('');
     setIsSubmitting(true);
 
     const selectedCategoryObj = categories.find((c) => c.id === formData.category);
@@ -239,37 +534,47 @@ export default function CustomerCreateTicketPage() {
     const creatorEmail = user?.email || '';
     const creatorUsername = user?.username || '';
 
-    const newTicket = await createTicketAsync({
-      title: formData.title,
-      description: formData.description,
-      ticketType: formData.ticketType,
-      categoryId: Number(formData.category) || 1,
-      category: categoryName,
-      subCategory: formData.subCategory,
-      impact: formData.impact,
-      urgency: formData.urgency,
-      isClassroomEmergency: formData.isClassroomEmergency,
-      departmentId: 1,
-      department: 'Trung tâm CNTT & Truyền thông',
-      location: formData.location,
-      phone: formData.phone,
-      creator: creatorName,
-      creatorEmail: creatorEmail,
-      creatorUsername: creatorUsername,
-      requester: creatorName,
-      attachments: attachments,
-    });
+    try {
+      const newTicket = await createTicketAsync({
+        title: formData.title,
+        description: formData.description,
+        ticketType: formData.ticketType,
+        categoryId: Number(formData.category) || 1,
+        category: categoryName,
+        subCategory: formData.subCategory,
+        impact: formData.impact,
+        urgency: formData.urgency,
+        isClassroomEmergency: formData.isClassroomEmergency,
+        departmentId: 1,
+        department: 'Trung tâm CNTT & Truyền thông',
+        location: formData.location,
+        phone: formData.phone,
+        creatorId: user?.id || null,
+        creator: creatorName,
+        creatorEmail: creatorEmail,
+        creatorUsername: creatorUsername,
+        requester: creatorName,
+        attachments: attachments,
+      });
 
-    setIsSubmitting(false);
-    setCreatedTicket({
-      id: newTicket.id,
-      title: newTicket.title,
-      priorityCode: newTicket.priorityCode || 'P3',
-      priorityNotice: newTicket.slaNotice || 'Đang xác định',
-      firstResponseSLA: newTicket.firstResponseSLA || '2 giờ làm việc',
-      resolutionSLA: newTicket.resolutionSLA || '3 ngày làm việc',
-      eta: newTicket.eta || 'Trong ngày',
-    });
+      setCreatedTicket({
+        id: newTicket.id,
+        title: newTicket.title,
+        priorityCode: newTicket.priorityCode || 'P3',
+        priorityNotice: newTicket.slaNotice || 'Đang xác định',
+        firstResponseSLA: newTicket.firstResponseSLA || '2 giờ làm việc',
+        resolutionSLA: newTicket.resolutionSLA || '3 ngày làm việc',
+        eta: newTicket.eta || 'Trong ngày',
+      });
+    } catch (err) {
+      const errMsg =
+        err?.response?.data?.message ||
+        err?.message ||
+        'Không thể gửi phiếu yêu cầu lên máy chủ. Vui lòng kiểm tra kết nối hoặc dữ liệu đã nhập và thử lại.';
+      setSubmitError(errMsg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   if (createdTicket) {
@@ -330,15 +635,18 @@ export default function CustomerCreateTicketPage() {
 
         <div className="flex items-center justify-center space-x-4 pt-4">
           <button
+            type="button"
             onClick={() => navigate('/portal/my-tickets')}
             className="px-5 py-2.5 rounded-xl bg-primary-600 text-white text-xs font-semibold hover:bg-primary-700 shadow-sm"
           >
             Xem Tiến Độ Yêu Cầu
           </button>
           <button
+            type="button"
             onClick={() => {
               setCreatedTicket(null);
               setFileError('');
+              setSubmitError('');
               setFormData({
                 ticketType: 'INCIDENT',
                 category: categories[0].id,
@@ -508,19 +816,88 @@ export default function CustomerCreateTicketPage() {
           )}
         </div>
 
-        {/* 3. Issue Title */}
-        <div className="space-y-1.5">
-          <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider">
-            3. Tiêu Đề Yêu Cầu <span className="text-rose-500">*</span>
-          </label>
-          <input
-            type="text"
-            required
-            placeholder="Ví dụ: Wifi phòng học A5.101 chập chờn không kết nối được..."
-            value={formData.title}
-            onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-            className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
-          />
+        {/* 3. Issue Title + Smart KB Auto-Deflection */}
+        <div className="space-y-2.5">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider">
+              3. Tiêu Đề Yêu Cầu <span className="text-rose-500">*</span>
+            </label>
+            <input
+              type="text"
+              required
+              placeholder="Ví dụ: Wifi phòng học A5.101 chập chờn không kết nối được..."
+              value={formData.title}
+              onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
+            />
+          </div>
+
+          {/* Smart Knowledge Base Auto-Deflection Box */}
+          {suggestedArticles.length > 0 && (
+            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 overflow-hidden transition-all">
+              <div className="px-4 py-2.5 bg-indigo-50/90 border-b border-indigo-100 flex items-center justify-between gap-3">
+                <div className="flex items-center space-x-2.5 min-w-0">
+                  <div className="p-1.5 rounded-lg bg-indigo-600 text-white flex-shrink-0">
+                    <BookOpen className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-indigo-950 block truncate">
+                      Gợi ý tự khắc phục nhanh ({suggestedArticles.length} bài hướng dẫn phù hợp)
+                    </span>
+                    <span className="text-[11px] text-indigo-700/80 block truncate">
+                      Tham khảo giải pháp tức thì từ Cơ sở tri thức trước khi gửi phiếu chờ kỹ thuật viên
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsKbBoxOpen((prev) => !prev)}
+                  className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors flex-shrink-0"
+                >
+                  <span>{isKbBoxOpen ? 'Thu gọn' : 'Mở gợi ý'}</span>
+                  {isKbBoxOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+
+              {isKbBoxOpen && (
+                <div className="p-3 space-y-2">
+                  {suggestedArticles.map((art) => (
+                    <div
+                      key={art.id}
+                      onClick={() => handleOpenPreviewArticle(art)}
+                      className="p-3 rounded-xl bg-white border border-indigo-100 hover:border-indigo-300 shadow-2xs hover:shadow-xs transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 group"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center space-x-2 text-[10px]">
+                          <span className="font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-100">
+                            {art.categoryName}
+                          </span>
+                          <span className="text-slate-400 flex items-center space-x-1">
+                            <Eye className="w-3 h-3" />
+                            <span>{art.views} lượt xem</span>
+                          </span>
+                        </div>
+                        <h4 className="text-xs font-bold text-slate-900 group-hover:text-indigo-700 transition-colors line-clamp-1">
+                          {art.title}
+                        </h4>
+                        <p className="text-[11px] text-slate-500 line-clamp-1">{art.summary}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenPreviewArticle(art);
+                        }}
+                        className="self-start sm:self-center px-3 py-1.5 rounded-lg bg-indigo-50 group-hover:bg-indigo-600 text-indigo-700 group-hover:text-white text-[11px] font-semibold transition-colors flex-shrink-0"
+                      >
+                        Xem giải pháp
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* 4. Detailed Description */}
@@ -612,7 +989,7 @@ export default function CustomerCreateTicketPage() {
           </div>
         </div>
 
-        {/* 5. Location and Contact */}
+        {/* Location and Contact */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider">
@@ -729,6 +1106,27 @@ export default function CustomerCreateTicketPage() {
           )}
         </div>
 
+        {/* Submission Error Banner */}
+        {submitError && (
+          <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start justify-between gap-3">
+            <div className="flex items-start space-x-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <span className="font-bold block text-rose-900">Không thể gửi yêu cầu hỗ trợ</span>
+                <span>{submitError}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSubmitError('')}
+              className="p-1 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-100 transition-colors flex-shrink-0"
+              aria-label="Đóng thông báo lỗi"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Submit Button */}
         <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
           <Link
@@ -750,6 +1148,94 @@ export default function CustomerCreateTicketPage() {
           </Button>
         </div>
       </form>
+
+      {/* Inline Knowledge Base Solution Preview Modal */}
+      {previewArticle && (
+        <div
+          onClick={() => setPreviewArticleId(null)}
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl max-w-2xl w-full max-h-[88vh] overflow-hidden shadow-2xl border border-slate-200 flex flex-col"
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3 flex-shrink-0">
+              <div className="flex items-center space-x-2 min-w-0">
+                <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-100">
+                  {previewArticle.categoryName}
+                </span>
+                <span className="text-xs text-slate-400 truncate">
+                  Cập nhật: {previewArticle.updated}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewArticleId(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors flex-shrink-0"
+                aria-label="Đóng hướng dẫn"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-6 overflow-y-auto space-y-4 flex-1">
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+                  {previewArticle.title}
+                </h2>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 mt-2 pb-3 border-b border-slate-100">
+                  <span>
+                    Tác giả: <strong className="text-slate-600">{previewArticle.author}</strong>
+                  </span>
+                  <span>|</span>
+                  <span className="flex items-center space-x-1">
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>{previewArticle.views} lượt xem</span>
+                  </span>
+                  <span className="flex items-center space-x-1">
+                    <ThumbsUp className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>{previewArticle.likes} hữu ích</span>
+                  </span>
+                </div>
+              </div>
+
+              {previewArticle.summary && (
+                <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-100 text-xs text-indigo-950 leading-relaxed">
+                  {previewArticle.summary}
+                </div>
+              )}
+
+              <div className="space-y-1.5">{renderKbContent(previewArticle.content)}</div>
+            </div>
+
+            {/* Modal Footer: Deflection Actions */}
+            <div className="px-5 py-4 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 flex-shrink-0">
+              <span className="text-xs text-slate-500">
+                Hướng dẫn này có giúp bạn giải quyết được sự cố?
+              </span>
+              <div className="flex items-center justify-end space-x-2.5">
+                <button
+                  type="button"
+                  onClick={() => setPreviewArticleId(null)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors"
+                >
+                  Tiếp tục gửi phiếu
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSelfResolved}
+                  className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Đã tự khắc phục được</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

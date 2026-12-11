@@ -67,12 +67,15 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponse register(RegisterRequest request) {
-        if (userRepository.existsByUsername(request.getUsername())) {
-            throw new ConflictException("Tên tài khoản '" + request.getUsername() + "' đã tồn tại");
+        String cleanUsername = request.getUsername().trim();
+        String cleanEmail = request.getEmail().trim().toLowerCase();
+
+        if (userRepository.findByUsernameIgnoreCase(cleanUsername).isPresent()) {
+            throw new ConflictException("Tên tài khoản '" + cleanUsername + "' đã tồn tại");
         }
 
-        if (userRepository.existsByEmail(request.getEmail())) {
-            throw new ConflictException("Email '" + request.getEmail() + "' đã được sử dụng");
+        if (userRepository.findByEmailIgnoreCase(cleanEmail).isPresent()) {
+            throw new ConflictException("Email '" + cleanEmail + "' đã được sử dụng");
         }
 
         Department department = null;
@@ -82,10 +85,10 @@ public class AuthServiceImpl implements AuthService {
 
         // Tài khoản tự đăng ký mặc định là CUSTOMER và isActive = false (chờ Admin/Manager duyệt)
         User user = User.builder()
-                .username(request.getUsername())
-                .email(request.getEmail())
+                .username(cleanUsername)
+                .email(cleanEmail)
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
-                .fullName(request.getFullName())
+                .fullName(request.getFullName().trim())
                 .phoneNumber(request.getPhoneNumber())
                 .department(department)
                 .role(UserRole.CUSTOMER)

@@ -47,6 +47,20 @@ export default function RegisterPage() {
     setErrorMsg('');
     setSuccessMsg('');
 
+    const trimmedFullName = formData.fullName.trim();
+    const trimmedUsername = formData.username.trim();
+    const trimmedEmail = formData.email.trim();
+
+    if (!trimmedFullName) {
+      setErrorMsg('Họ và tên không được để trống.');
+      return;
+    }
+
+    if (trimmedUsername.length < 3) {
+      setErrorMsg('Tên đăng nhập phải có tối thiểu 3 ký tự.');
+      return;
+    }
+
     if (formData.password.length < 6) {
       setErrorMsg('Mật khẩu phải có tối thiểu 6 ký tự.');
       return;
@@ -71,33 +85,40 @@ export default function RegisterPage() {
       let backendUserId = null;
       try {
         const apiRes = await authApi.register({
-          fullName: formData.fullName,
-          username: formData.username,
-          email: formData.email,
+          fullName: trimmedFullName,
+          username: trimmedUsername,
+          email: trimmedEmail,
           phoneNumber: formData.phoneNumber,
           departmentId: Number(formData.departmentId),
           password: formData.password,
         });
         backendUserId = apiRes?.data?.userId || apiRes?.userId || null;
       } catch (err) {
-        if (err?.response) {
+        const status = err?.response?.status;
+        const data = err?.response?.data;
+        const isAuthoritativeRejection =
+          [400, 401, 403, 409].includes(status) &&
+          data &&
+          typeof data === 'object' &&
+          ('message' in data || 'success' in data);
+
+        if (isAuthoritativeRejection) {
           const msg =
-            err.response.data?.message ||
+            data.message ||
             'Đăng ký không thành công. Tên đăng nhập hoặc email có thể đã tồn tại.';
           setErrorMsg(msg);
-          setIsLoading(false);
           return;
         }
-        // Backend không kết nối được -> tiếp tục lưu vào userStore nội bộ
+        // Backend không kết nối được (offline / proxy 500 / preview 404-405) -> tiếp tục lưu vào userStore nội bộ
       }
 
       // 2. Lưu vào userStore nội bộ kèm backendId (nếu có) với trạng thái chờ duyệt
       const result = addUser({
         backendId: backendUserId,
-        fullName: formData.fullName,
+        fullName: trimmedFullName,
         employeeId: formData.employeeId || `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
-        username: formData.username,
-        email: formData.email,
+        username: trimmedUsername,
+        email: trimmedEmail,
         phone: formData.phoneNumber,
         department: departmentName,
         departmentId: Number(formData.departmentId),
@@ -252,7 +273,7 @@ export default function RegisterPage() {
                 name="password"
                 type="password"
                 required
-                placeholder="Tối thiểu 8 ký tự"
+                placeholder="Tối thiểu 6 ký tự"
                 icon={Lock}
                 value={formData.password}
                 onChange={handleChange}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search,
@@ -12,6 +12,7 @@ import Button from '../components/common/Button';
 import { TICKET_STATUS, TICKET_PRIORITY } from '../utils/constants';
 import { useTicketStore } from '../store/ticketStore';
 import { useAuthStore } from '../store/authStore';
+import { useAdminStore } from '../store/adminStore';
 
 const PAGE_SIZE = 10;
 
@@ -20,15 +21,32 @@ export default function TicketListPage() {
   const [searchParams] = useSearchParams();
   const tickets = useTicketStore((state) => state.tickets);
   const fetchTickets = useTicketStore((state) => state.fetchTickets);
+  const storeDepartments = useAdminStore((state) => state.departments);
   const { user } = useAuthStore();
 
   const isAgent = user?.role === 'AGENT';
 
   const [activeTab, setActiveTab] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState(searchParams.get('q') || '');
+  const [selectedDepartment, setSelectedDepartment] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
   const [selectedPriority, setSelectedPriority] = useState('ALL');
   const [currentPage, setCurrentPage] = useState(1);
+
+  const departmentOptions = useMemo(() => {
+    const names = new Set();
+    (tickets || []).forEach((t) => {
+      if (t?.department && t.department.trim()) {
+        names.add(t.department.trim());
+      }
+    });
+    (storeDepartments || []).forEach((d) => {
+      if (d?.name && d.name.trim() && d.isActive !== false) {
+        names.add(d.name.trim());
+      }
+    });
+    return Array.from(names);
+  }, [tickets, storeDepartments]);
 
   useEffect(() => {
     fetchTickets();
@@ -64,8 +82,8 @@ export default function TicketListPage() {
     const q = searchQuery.toLowerCase().trim();
     const matchSearch =
       !q ||
-      t.id.toLowerCase().includes(q) ||
-      t.title.toLowerCase().includes(q) ||
+      (t.id || '').toLowerCase().includes(q) ||
+      (t.title || '').toLowerCase().includes(q) ||
       (t.creator && t.creator.toLowerCase().includes(q)) ||
       (t.department && t.department.toLowerCase().includes(q)) ||
       (t.assignee && t.assignee.toLowerCase().includes(q));
@@ -83,10 +101,11 @@ export default function TicketListPage() {
         ? t.status === 'RESOLVED' || t.status === 'CLOSED'
         : true;
 
+    const matchDepartment = selectedDepartment === 'ALL' || t.department === selectedDepartment;
     const matchStatus = selectedStatus === 'ALL' || t.status === selectedStatus;
     const matchPriority = selectedPriority === 'ALL' || t.priority === selectedPriority;
 
-    return matchSearch && matchTab && matchStatus && matchPriority;
+    return matchSearch && matchTab && matchDepartment && matchStatus && matchPriority;
   });
 
   // Pagination
@@ -95,26 +114,31 @@ export default function TicketListPage() {
   const startIdx = (safePage - 1) * PAGE_SIZE;
   const paginatedTickets = filteredTickets.slice(startIdx, startIdx + PAGE_SIZE);
 
-  // Export filtered tickets to CSV/Excel
+  // Export filtered tickets to CSV/Excel safely via Blob + URL.createObjectURL
   const handleExportCsv = () => {
+    const escapeCsvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
     const headers = ['Mã Phiếu', 'Tiêu Đề', 'Phòng Ban', 'Người Tạo', 'Độ Ưu Tiên', 'Trạng Thái', 'Kỹ Thuật Viên', 'Cam Kết SLA'];
     const rows = filteredTickets.map((t) => [
-      t.id,
-      `"${(t.title || '').replace(/"/g, '""')}"`,
-      `"${t.department || ''}"`,
-      `"${t.creator || ''}"`,
-      t.priority,
-      t.status,
-      `"${t.assignee || 'Chưa phân công'}"`,
-      `"${t.slaResolution || ''}"`,
+      escapeCsvCell(t.id),
+      escapeCsvCell(t.title || ''),
+      escapeCsvCell(t.department || ''),
+      escapeCsvCell(t.creator || ''),
+      escapeCsvCell(t.priority || ''),
+      escapeCsvCell(t.status || ''),
+      escapeCsvCell(t.assignee || 'Chưa phân công'),
+      escapeCsvCell(t.slaResolution || ''),
     ]);
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csvString =
+      '\uFEFF' + [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodeURI(csvContent));
+    link.setAttribute('href', url);
     link.setAttribute('download', `DanhSachPhieu_HelpDesk_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 100);
   };
 
   const tabs = [
@@ -155,6 +179,7 @@ export default function TicketListPage() {
         {tabs.map((tab) => (
           <button
             key={tab.key}
+            type="button"
             onClick={() => {
               setActiveTab(tab.key);
               setCurrentPage(1);
@@ -181,7 +206,7 @@ export default function TicketListPage() {
 
       {/* Filters Bar */}
       <Card bodyClassName="p-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -195,6 +220,23 @@ export default function TicketListPage() {
               className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500"
             />
           </div>
+
+          <select
+            value={selectedDepartment}
+            onChange={(e) => {
+              setSelectedDepartment(e.target.value);
+              setCurrentPage(1);
+            }}
+            aria-label="Lọc theo phòng ban"
+            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
+          >
+            <option value="ALL">Tất cả phòng ban</option>
+            {departmentOptions.map((dept) => (
+              <option key={dept} value={dept}>
+                {dept}
+              </option>
+            ))}
+          </select>
 
           <select
             value={selectedStatus}
@@ -234,6 +276,7 @@ export default function TicketListPage() {
             size="md"
             onClick={() => {
               setSearchQuery('');
+              setSelectedDepartment('ALL');
               setSelectedStatus('ALL');
               setSelectedPriority('ALL');
               setActiveTab('ALL');

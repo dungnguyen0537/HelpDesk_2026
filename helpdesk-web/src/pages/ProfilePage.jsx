@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
 import Input from '../components/common/Input';
 import { useAuthStore } from '../store/authStore';
 import { useUserStore } from '../store/userStore';
 import { authApi } from '../api/authApi';
+import { userApi } from '../api/userApi';
 import { isBackendSession } from '../api/axiosClient';
 import { User, Mail, Shield, CheckCircle, AlertCircle, KeyRound, Building, Phone } from 'lucide-react';
 
@@ -12,7 +13,22 @@ export default function ProfilePage() {
   const { user, setUser } = useAuthStore();
   const { users, updateUser, changePassword } = useUserStore();
 
-  const currentUserData = users.find((u) => u.id === user?.id) || user;
+  const backendSession = isBackendSession();
+  const matchedStoreUser = users.find(
+    (u) =>
+      (user?.username && u.username?.toLowerCase() === user.username.toLowerCase()) ||
+      (!backendSession && u.id === user?.id)
+  );
+  const currentUserData = backendSession
+    ? {
+        ...matchedStoreUser,
+        ...user,
+        phone: user?.phone || user?.phoneNumber || matchedStoreUser?.phone || '',
+        department:
+          user?.department || user?.departmentName || matchedStoreUser?.department || 'IT Operations',
+        employeeId: user?.employeeId || matchedStoreUser?.employeeId || '',
+      }
+    : matchedStoreUser || user;
 
   const [feedback, setFeedback] = useState(null); // { type: 'success' | 'error', text }
 
@@ -23,6 +39,17 @@ export default function ProfilePage() {
     department: currentUserData?.department || 'IT Operations',
     employeeId: currentUserData?.employeeId || '',
   });
+
+  useEffect(() => {
+    setProfileForm({
+      fullName: currentUserData?.fullName || '',
+      email: currentUserData?.email || '',
+      phone: currentUserData?.phone || currentUserData?.phoneNumber || '',
+      department: currentUserData?.department || 'IT Operations',
+      employeeId: currentUserData?.employeeId || '',
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.username, user?.id]);
 
   const [passwordForm, setPasswordForm] = useState({
     currentPassword: '',
@@ -43,26 +70,52 @@ export default function ProfilePage() {
     setTimeout(() => setFeedback(null), 3000);
   };
 
-  const handleSaveProfile = (e) => {
+  const handleSaveProfile = async (e) => {
     e.preventDefault();
-    if (!profileForm.fullName.trim()) {
+    const trimmedFullName = profileForm.fullName.trim();
+    const trimmedEmail = profileForm.email.trim();
+    const trimmedPhone = profileForm.phone.trim();
+
+    if (!trimmedFullName) {
       showNotification('Họ và tên không được để trống.', 'error');
       return;
     }
 
-    if (user?.id) {
-      updateUser(user.id, {
-        fullName: profileForm.fullName,
-        phone: profileForm.phone,
-        email: profileForm.email,
+    if (isBackendSession() && user?.id) {
+      try {
+        await userApi.updateUser(user.id, {
+          fullName: trimmedFullName,
+          email: trimmedEmail,
+          phoneNumber: trimmedPhone,
+        });
+      } catch (err) {
+        if (err?.response?.status === 409) {
+          showNotification(
+            err?.response?.data?.message || 'Email này đã được sử dụng bởi tài khoản khác.',
+            'error'
+          );
+          return;
+        }
+        // Non-admin/manager roles or transient offline states gracefully retain local session update
+      }
+    }
+
+    if (matchedStoreUser?.id != null) {
+      updateUser(matchedStoreUser.id, {
+        fullName: trimmedFullName,
+        phone: trimmedPhone,
+        email: trimmedEmail,
         employeeId: profileForm.employeeId,
       });
+    }
 
+    if (user) {
       const updatedUser = {
         ...user,
-        fullName: profileForm.fullName,
-        phone: profileForm.phone,
-        email: profileForm.email,
+        fullName: trimmedFullName,
+        phone: trimmedPhone,
+        phoneNumber: trimmedPhone,
+        email: trimmedEmail,
         employeeId: profileForm.employeeId,
       };
       setUser(updatedUser);
@@ -102,7 +155,8 @@ export default function ProfilePage() {
       return;
     }
 
-    const res = changePassword(user.id, passwordForm.currentPassword, passwordForm.newPassword);
+    const targetStoreId = matchedStoreUser?.id ?? user.id;
+    const res = changePassword(targetStoreId, passwordForm.currentPassword, passwordForm.newPassword);
     if (!res.success) {
       showNotification(res.message, 'error');
       return;
@@ -162,7 +216,7 @@ export default function ProfilePage() {
               <input
                 type="text"
                 disabled
-                value={profileForm.employeeId || `EMP-${String(user?.id || 1).padStart(4, '0')}`}
+                value={profileForm.employeeId || `EMP-${String(currentUserData?.id || user?.id || 1).padStart(4, '0')}`}
                 className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-100 text-slate-600 font-mono cursor-not-allowed"
               />
             </div>

@@ -7,7 +7,9 @@ import com.helpdesk.entity.AgentProfile;
 import com.helpdesk.entity.Department;
 import com.helpdesk.entity.User;
 import com.helpdesk.enums.UserRole;
+import com.helpdesk.exception.BadRequestException;
 import com.helpdesk.exception.ConflictException;
+import com.helpdesk.exception.ForbiddenException;
 import com.helpdesk.exception.ResourceNotFoundException;
 import com.helpdesk.repository.AgentProfileRepository;
 import com.helpdesk.repository.DepartmentRepository;
@@ -17,6 +19,8 @@ import com.helpdesk.util.DtoMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,27 +53,38 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public List<UserResponse> getActiveAgents() {
+        List<UserRole> staffRoles = List.of(UserRole.ADMIN, UserRole.MANAGER, UserRole.AGENT);
+        return userRepository.findByRoleInAndIsActiveTrueOrderByFullNameAsc(staffRoles).stream()
+                .map(DtoMapper::toUserResponse)
+                .collect(Collectors.toList());
+    }
+
+    @Override
     @Transactional
     public UserResponse createUser(CreateUserRequest request) {
-        if (userRepository.existsByUsername(request.getUsername())) {
-            throw new ConflictException("Tên tài khoản '" + request.getUsername() + "' đã tồn tại");
+        String cleanUsername = request.getUsername().trim();
+        String cleanEmail = request.getEmail().trim().toLowerCase();
+
+        if (userRepository.findByUsernameIgnoreCase(cleanUsername).isPresent()) {
+            throw new ConflictException("Tên tài khoản '" + cleanUsername + "' đã tồn tại");
         }
 
-        if (userRepository.existsByEmail(request.getEmail())) {
-            throw new ConflictException("Email '" + request.getEmail() + "' đã được sử dụng");
+        if (userRepository.findByEmailIgnoreCase(cleanEmail).isPresent()) {
+            throw new ConflictException("Email '" + cleanEmail + "' đã được sử dụng");
         }
 
         Department department = null;
         if (request.getDepartmentId() != null) {
-            department = departmentRepository.findById(request.getDepartmentId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Phòng ban", "id", request.getDepartmentId()));
+            department = departmentRepository.findById(request.getDepartmentId()).orElse(null);
         }
 
         User user = User.builder()
-                .username(request.getUsername())
-                .email(request.getEmail())
+                .username(cleanUsername)
+                .email(cleanEmail)
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
-                .fullName(request.getFullName())
+                .fullName(request.getFullName().trim())
                 .phoneNumber(request.getPhoneNumber())
                 .role(request.getRole() != null ? request.getRole() : UserRole.CUSTOMER)
                 .department(department)
@@ -101,8 +116,27 @@ public class UserServiceImpl implements UserService {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "id", id));
 
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean isSelf = auth != null && user.getUsername().equalsIgnoreCase(auth.getName());
+        boolean isAdminOrManager = auth == null || auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()) || "ROLE_MANAGER".equals(a.getAuthority()));
+
+        if (!isAdminOrManager && !isSelf) {
+            throw new ForbiddenException("Bạn không có quyền cập nhật thông tin của người dùng khác");
+        }
+
+        if (request.getEmail() != null && !request.getEmail().isBlank()) {
+            String cleanEmail = request.getEmail().trim().toLowerCase();
+            userRepository.findByEmailIgnoreCase(cleanEmail).ifPresent(existing -> {
+                if (!existing.getId().equals(user.getId())) {
+                    throw new ConflictException("Email '" + cleanEmail + "' đã được sử dụng");
+                }
+            });
+            user.setEmail(cleanEmail);
+        }
+
         if (request.getFullName() != null) {
-            user.setFullName(request.getFullName());
+            user.setFullName(request.getFullName().trim());
         }
 
         if (request.getPhoneNumber() != null) {
@@ -114,10 +148,22 @@ public class UserServiceImpl implements UserService {
         }
 
         if (request.getIsActive() != null) {
+            if (!isAdminOrManager) {
+                throw new ForbiddenException("Bạn không có quyền thay đổi trạng thái kích hoạt tài khoản");
+            }
+            if (isSelf && Boolean.FALSE.equals(request.getIsActive())) {
+                throw new BadRequestException("Không thể tự khóa tài khoản đang đăng nhập");
+            }
             user.setIsActive(request.getIsActive());
         }
 
         if (request.getRole() != null) {
+            if (!isAdminOrManager && request.getRole() != user.getRole()) {
+                throw new ForbiddenException("Bạn không có quyền thay đổi vai trò tài khoản");
+            }
+            if (isSelf && request.getRole() != user.getRole()) {
+                throw new BadRequestException("Không thể tự thay đổi vai trò của tài khoản đang đăng nhập");
+            }
             user.setRole(request.getRole());
             if (request.getRole() == UserRole.AGENT && agentProfileRepository.findByUserId(user.getId()).isEmpty()) {
                 AgentProfile profile = AgentProfile.builder()
@@ -133,10 +179,9 @@ public class UserServiceImpl implements UserService {
             }
         }
 
-        if (request.getDepartmentId() != null) {
-            Department department = departmentRepository.findById(request.getDepartmentId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Phòng ban", "id", request.getDepartmentId()));
-            user.setDepartment(department);
+        if (request.getDepartmentId() != null && isAdminOrManager) {
+            departmentRepository.findById(request.getDepartmentId())
+                    .ifPresent(user::setDepartment);
         }
 
         User updatedUser = userRepository.save(user);
@@ -164,6 +209,10 @@ public class UserServiceImpl implements UserService {
     public void deleteUser(Long id) {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "id", id));
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && user.getUsername().equalsIgnoreCase(auth.getName())) {
+            throw new BadRequestException("Không thể tự khóa hoặc xóa tài khoản đang đăng nhập");
+        }
         user.setIsActive(false);
         userRepository.save(user);
     }

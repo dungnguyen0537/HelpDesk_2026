@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Outlet, Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import {
   Headphones,
@@ -9,8 +9,6 @@ import {
   Home,
   PhoneCall,
   Clock,
-  ShieldCheck,
-  User,
   LayoutDashboard,
   Bell,
 } from 'lucide-react';
@@ -18,6 +16,8 @@ import { useAuthStore } from '../../store/authStore';
 import { useAdminStore } from '../../store/adminStore';
 import { useTicketStore } from '../../store/ticketStore';
 import { formatTimeAgo } from '../../utils/formatters';
+import { isBackendSession } from '../../api/axiosClient';
+import { authApi } from '../../api/authApi';
 import ChatbotWidget from '../chat/ChatbotWidget';
 
 export default function CustomerLayout() {
@@ -27,13 +27,45 @@ export default function CustomerLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef(null);
+
+  // Close open notification dropdown on route changes
+  useEffect(() => {
+    setNotifOpen(false);
+  }, [location.pathname, location.search]);
+
+  // Close open notification dropdown on click-outside (mousedown) or Escape key
+  useEffect(() => {
+    if (!notifOpen) return;
+
+    const handleMouseDown = (event) => {
+      if (notifRef.current && !notifRef.current.contains(event.target)) {
+        setNotifOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setNotifOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [notifOpen]);
 
   // Filter notifications so Customer ONLY sees notifications for their own tickets
   const myTicketIds = new Set(
     (allTickets || [])
       .filter((t) => {
         if (!user) return false;
-        if (t.creatorId && user.id && Number(t.creatorId) === Number(user.id)) return true;
+        if (t.creatorId && user.id && (!isBackendSession() || t.backendId) && Number(t.creatorId) === Number(user.id)) {
+          return true;
+        }
         const uEmail = (user.email || '').toLowerCase().trim();
         const uUsername = (user.username || '').toLowerCase().trim();
         if (uEmail && (t.creatorEmail || '').toLowerCase().trim() === uEmail) return true;
@@ -42,13 +74,21 @@ export default function CustomerLayout() {
       })
       .map((t) => t.id)
   );
+  const safeNotifications = notifications || [];
   const visibleNotifications =
     user?.role === 'CUSTOMER'
-      ? notifications.filter((n) => n.ticketId && myTicketIds.has(n.ticketId))
-      : notifications;
+      ? safeNotifications.filter((n) => n.ticketId && myTicketIds.has(n.ticketId))
+      : safeNotifications;
   const unreadCount = visibleNotifications.filter((n) => !n.isRead).length;
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    setNotifOpen(false);
+    if (isBackendSession()) {
+      await Promise.race([
+        authApi.logout().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    }
     logout();
     navigate('/login');
   };
@@ -95,7 +135,7 @@ export default function CustomerLayout() {
                 <span className="font-bold text-sm sm:text-base text-slate-900 tracking-tight block leading-tight">
                   HelpDesk <span className="text-primary-600 font-extrabold text-xs sm:text-sm">PORTAL</span>
                 </span>
-                <span className="text-[10px] text-slate-500 block leading-none hidden sm:block">Trung Tâm Hỗ Trợ Kỹ Thuật</span>
+                <span className="text-[10px] text-slate-500 leading-none hidden sm:block">Trung Tâm Hỗ Trợ Kỹ Thuật</span>
               </div>
             </Link>
 
@@ -144,10 +184,10 @@ export default function CustomerLayout() {
             </Link>
 
             {/* Notifications Bell (UC16) */}
-            <div className="relative">
+            <div className="relative" ref={notifRef}>
               <button
                 type="button"
-                onClick={() => setNotifOpen(!notifOpen)}
+                onClick={() => setNotifOpen((prev) => !prev)}
                 className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors relative cursor-pointer"
                 title="Thông báo"
               >
@@ -225,6 +265,7 @@ export default function CustomerLayout() {
               </Link>
 
               <button
+                type="button"
                 onClick={handleLogout}
                 className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
                 title="Đăng xuất"
@@ -292,6 +333,7 @@ export default function CustomerLayout() {
         </NavLink>
 
         <button
+          type="button"
           onClick={handleLogout}
           className="flex flex-col items-center justify-center flex-1 py-1 text-[10px] font-medium text-slate-500 hover:text-rose-600 transition-colors"
         >
@@ -306,10 +348,10 @@ export default function CustomerLayout() {
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-[11px] text-slate-400">
             <div className="flex items-center space-x-2">
               <span className="font-semibold text-slate-700">HelpDesk Enterprise Portal</span>
-              <span>•</span>
+              <span>|</span>
               <span>Hotline hỗ trợ: 0901.234.567</span>
             </div>
-            <p>© 2026 Design By DShinee — All rights reserved.</p>
+            <p>2026 Design By DShinee — All rights reserved.</p>
           </div>
         </div>
       </footer>

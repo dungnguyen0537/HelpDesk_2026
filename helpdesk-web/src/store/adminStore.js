@@ -176,6 +176,13 @@ export const INITIAL_NOTIFICATIONS = [
   },
 ];
 
+const PRIORITY_COLOR_MAP = {
+  URGENT: 'bg-rose-50 text-rose-700 border-rose-200',
+  HIGH: 'bg-amber-50 text-amber-700 border-amber-200',
+  MEDIUM: 'bg-blue-50 text-blue-700 border-blue-200',
+  LOW: 'bg-slate-50 text-slate-700 border-slate-200',
+};
+
 export const useAdminStore = create(
   persist(
     (set, get) => ({
@@ -185,117 +192,177 @@ export const useAdminStore = create(
       notifications: INITIAL_NOTIFICATIONS,
 
       // Departments CRUD
-      addDepartment: (deptData) => {
+      addDepartment: (deptData = {}) => {
         const newDept = {
           id: Date.now(),
-          code: (deptData.code || '').trim().toUpperCase(),
-          name: (deptData.name || '').trim(),
-          manager: deptData.manager?.trim() || 'Chưa phân công',
+          code: String(deptData.code || '').trim().toUpperCase(),
+          name: String(deptData.name || '').trim(),
+          manager: String(deptData.manager || '').trim() || 'Chưa phân công',
           membersCount: 1,
           categoriesCount: 0,
-          description: deptData.description?.trim() || 'Chưa có mô tả',
+          description: String(deptData.description || '').trim() || 'Chưa có mô tả',
           isActive: true,
         };
         set((state) => ({ departments: [newDept, ...state.departments] }));
         return newDept;
       },
 
-      updateDepartment: (id, fields) => {
-        set((state) => ({
-          departments: state.departments.map((d) =>
-            d.id === id
-              ? {
-                  ...d,
-                  ...fields,
-                  code: fields.code ? fields.code.trim().toUpperCase() : d.code,
-                  name: fields.name ? fields.name.trim() : d.name,
-                }
-              : d
-          ),
-        }));
+      updateDepartment: (id, fields = {}) => {
+        set((state) => {
+          let updatedDeptName = null;
+          let prevDeptName = null;
+
+          const departments = state.departments.map((d) => {
+            if (String(d.id) !== String(id)) return d;
+            prevDeptName = d.name;
+            const nextName =
+              fields.name !== undefined ? String(fields.name || '').trim() || d.name : d.name;
+            updatedDeptName = nextName;
+            return {
+              ...d,
+              ...fields,
+              code:
+                fields.code !== undefined
+                  ? String(fields.code || '').trim().toUpperCase() || d.code
+                  : d.code,
+              name: nextName,
+              manager:
+                fields.manager !== undefined
+                  ? String(fields.manager || '').trim() || d.manager
+                  : d.manager,
+              description:
+                fields.description !== undefined
+                  ? String(fields.description || '').trim()
+                  : d.description,
+            };
+          });
+
+          const categories =
+            updatedDeptName !== null
+              ? state.categories.map((c) =>
+                  String(c.departmentId) === String(id) ||
+                  (c.departmentId == null && prevDeptName && c.departmentName === prevDeptName)
+                    ? { ...c, departmentName: updatedDeptName }
+                    : c
+                )
+              : state.categories;
+
+          return { departments, categories };
+        });
       },
 
       toggleDepartmentStatus: (id) => {
         set((state) => ({
           departments: state.departments.map((d) =>
-            d.id === id ? { ...d, isActive: !d.isActive } : d
+            String(d.id) === String(id) ? { ...d, isActive: !d.isActive } : d
           ),
         }));
       },
 
       deleteDepartment: (id) => {
         set((state) => ({
-          departments: state.departments.filter((d) => d.id !== id),
+          departments: state.departments.filter((d) => String(d.id) !== String(id)),
         }));
       },
 
       // Categories CRUD
-      addCategory: (catData) => {
-        const deptObj = get().departments.find((d) => d.id === Number(catData.departmentId));
+      addCategory: (catData = {}) => {
+        const deptObj = get().departments.find(
+          (d) => String(d.id) === String(catData.departmentId)
+        );
+        const resolvedDeptId = deptObj ? deptObj.id : Number(catData.departmentId) || 1;
         const newCat = {
           id: Date.now(),
-          code: (catData.code || '').trim().toUpperCase(),
-          name: (catData.name || '').trim(),
-          departmentId: Number(catData.departmentId) || 1,
-          departmentName: deptObj ? deptObj.name : 'IT Operations & Hạ Tầng Mạng',
+          code: String(catData.code || '').trim().toUpperCase(),
+          name: String(catData.name || '').trim(),
+          departmentId: resolvedDeptId,
+          departmentName: deptObj ? deptObj.name : catData.departmentName || 'IT Operations & Hạ Tầng Mạng',
           defaultPriority: catData.defaultPriority || 'MEDIUM',
-          slaHours: catData.slaHours || '4 giờ',
-          description: catData.description?.trim() || 'Chưa có mô tả chi tiết',
+          slaHours: String(catData.slaHours || '4 giờ').trim() || '4 giờ',
+          description: String(catData.description || '').trim() || 'Chưa có mô tả chi tiết',
           isActive: true,
         };
         set((state) => ({ categories: [newCat, ...state.categories] }));
         return newCat;
       },
 
-      updateCategory: (id, fields) => {
-        const deptObj = get().departments.find((d) => d.id === Number(fields.departmentId));
-        set((state) => ({
-          categories: state.categories.map((c) =>
-            c.id === id
-              ? {
-                  ...c,
-                  ...fields,
-                  code: fields.code ? fields.code.trim().toUpperCase() : c.code,
-                  name: fields.name ? fields.name.trim() : c.name,
-                  departmentId: Number(fields.departmentId) || c.departmentId,
-                  departmentName: deptObj ? deptObj.name : c.departmentName,
-                }
-              : c
-          ),
-        }));
+      updateCategory: (id, fields = {}) => {
+        set((state) => {
+          const deptObj =
+            fields.departmentId !== undefined
+              ? state.departments.find((d) => String(d.id) === String(fields.departmentId))
+              : null;
+
+          return {
+            categories: state.categories.map((c) => {
+              if (String(c.id) !== String(id)) return c;
+              const nextDeptId =
+                fields.departmentId !== undefined
+                  ? deptObj
+                    ? deptObj.id
+                    : Number(fields.departmentId) || c.departmentId
+                  : c.departmentId;
+              const fallbackDept = state.departments.find(
+                (d) => String(d.id) === String(nextDeptId)
+              );
+
+              return {
+                ...c,
+                ...fields,
+                code:
+                  fields.code !== undefined
+                    ? String(fields.code || '').trim().toUpperCase() || c.code
+                    : c.code,
+                name:
+                  fields.name !== undefined ? String(fields.name || '').trim() || c.name : c.name,
+                departmentId: nextDeptId,
+                departmentName: deptObj
+                  ? deptObj.name
+                  : fallbackDept
+                  ? fallbackDept.name
+                  : c.departmentName,
+                slaHours:
+                  fields.slaHours !== undefined
+                    ? String(fields.slaHours || '').trim() || c.slaHours
+                    : c.slaHours,
+                description:
+                  fields.description !== undefined
+                    ? String(fields.description || '').trim()
+                    : c.description,
+              };
+            }),
+          };
+        });
       },
 
       toggleCategoryStatus: (id) => {
         set((state) => ({
           categories: state.categories.map((c) =>
-            c.id === id ? { ...c, isActive: !c.isActive } : c
+            String(c.id) === String(id) ? { ...c, isActive: !c.isActive } : c
           ),
         }));
       },
 
       deleteCategory: (id) => {
         set((state) => ({
-          categories: state.categories.filter((c) => c.id !== id),
+          categories: state.categories.filter((c) => String(c.id) !== String(id)),
         }));
       },
 
       // SLA Policies CRUD
-      addSlaPolicy: (policyData) => {
-        const priorityColorMap = {
-          URGENT: 'bg-rose-50 text-rose-700 border-rose-200',
-          HIGH: 'bg-amber-50 text-amber-700 border-amber-200',
-          MEDIUM: 'bg-blue-50 text-blue-700 border-blue-200',
-          LOW: 'bg-slate-50 text-slate-700 border-slate-200',
-        };
+      addSlaPolicy: (policyData = {}) => {
+        const priority = policyData.priority || 'MEDIUM';
         const newPolicy = {
           id: Date.now(),
-          name: policyData.name.trim(),
-          priority: policyData.priority || 'MEDIUM',
-          priorityColor: priorityColorMap[policyData.priority] || priorityColorMap.MEDIUM,
+          name: String(policyData.name || '').trim(),
+          priority,
+          priorityColor: PRIORITY_COLOR_MAP[priority] || PRIORITY_COLOR_MAP.MEDIUM,
           firstResponseMinutes: Number(policyData.firstResponseMinutes) || 30,
           resolutionMinutes: Number(policyData.resolutionMinutes) || 240,
-          escalationThreshold: policyData.escalationThreshold || '15% thời gian còn lại',
-          applicableCategory: policyData.applicableCategory || 'Tất cả các loại sự cố',
+          escalationThreshold:
+            String(policyData.escalationThreshold || '').trim() || '15% thời gian còn lại',
+          applicableCategory:
+            String(policyData.applicableCategory || '').trim() || 'Tất cả các loại sự cố',
           targetCompliance: '98.0%',
           actualCompliance: '100%',
           isActive: true,
@@ -304,28 +371,48 @@ export const useAdminStore = create(
         return newPolicy;
       },
 
-      updateSlaPolicy: (id, fields) => {
+      updateSlaPolicy: (id, fields = {}) => {
         set((state) => ({
-          slaPolicies: state.slaPolicies.map((p) =>
-            p.id === id ? { ...p, ...fields } : p
-          ),
+          slaPolicies: state.slaPolicies.map((p) => {
+            if (String(p.id) !== String(id)) return p;
+            const nextPriority = fields.priority || p.priority;
+            return {
+              ...p,
+              ...fields,
+              name:
+                fields.name !== undefined ? String(fields.name || '').trim() || p.name : p.name,
+              priority: nextPriority,
+              priorityColor:
+                fields.priorityColor ||
+                (fields.priority ? PRIORITY_COLOR_MAP[nextPriority] : null) ||
+                p.priorityColor,
+              firstResponseMinutes:
+                fields.firstResponseMinutes !== undefined
+                  ? Number(fields.firstResponseMinutes) || p.firstResponseMinutes
+                  : p.firstResponseMinutes,
+              resolutionMinutes:
+                fields.resolutionMinutes !== undefined
+                  ? Number(fields.resolutionMinutes) || p.resolutionMinutes
+                  : p.resolutionMinutes,
+            };
+          }),
         }));
       },
 
       toggleSlaPolicyStatus: (id) => {
         set((state) => ({
           slaPolicies: state.slaPolicies.map((p) =>
-            p.id === id ? { ...p, isActive: !p.isActive } : p
+            String(p.id) === String(id) ? { ...p, isActive: !p.isActive } : p
           ),
         }));
       },
 
       // Notifications (UC16)
-      addNotification: (notif) => {
+      addNotification: (notif = {}) => {
         const item = {
           id: Date.now() + Math.floor(Math.random() * 1000),
           ticketId: notif.ticketId || null,
-          title: notif.title,
+          title: String(notif.title || '').trim(),
           type: notif.type || 'info',
           isRead: false,
           createdAt: new Date().toISOString(),
@@ -338,7 +425,7 @@ export const useAdminStore = create(
       markNotificationAsRead: (id) => {
         set((state) => ({
           notifications: state.notifications.map((n) =>
-            n.id === id ? { ...n, isRead: true } : n
+            String(n.id) === String(id) ? { ...n, isRead: true } : n
           ),
         }));
       },
@@ -354,3 +441,11 @@ export const useAdminStore = create(
     }
   )
 );
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'helpdesk_admin_store' || e.key === null) {
+      useAdminStore.persist.rehydrate();
+    }
+  });
+}

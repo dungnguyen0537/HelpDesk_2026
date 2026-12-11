@@ -50,9 +50,31 @@ public class DataInitializer implements CommandLineRunner {
     private final AgentProfileRepository agentProfileRepository;
     private final PasswordEncoder passwordEncoder;
 
+    private static final String LEGACY_INVALID_BCRYPT_HASH = "$2a$10$e8Z4wZ8hL4yDq1XoN.b68OUf91nJ7YF24Uf8d75eLzZ5K9U5hV6kO";
+
     @Override
     @Transactional
     public void run(String... args) {
+        // Tự động sửa các tài khoản seed cũ bị gắn BCrypt hash lỗi và đảm bảo admin không bao giờ bị khóa bởi seed cũ
+        userRepository.findAll().forEach(existing -> {
+            if (LEGACY_INVALID_BCRYPT_HASH.equals(existing.getPasswordHash())) {
+                existing.setPasswordHash(passwordEncoder.encode("password123"));
+                userRepository.save(existing);
+            }
+        });
+        userRepository.findByUsername("admin").ifPresent(existingAdmin -> {
+            if (existingAdmin.getLastLoginAt() == null && !passwordEncoder.matches("password123", existingAdmin.getPasswordHash())) {
+                existingAdmin.setPasswordHash(passwordEncoder.encode("password123"));
+                existingAdmin.setIsActive(true);
+                userRepository.save(existingAdmin);
+            }
+        });
+
+        // Đảm bảo phòng ban thứ 5 (MARKETING) và danh mục thứ 5 (ASSET_ADMIN) luôn tồn tại đồng bộ với Frontend
+        Department hrDeptEnsure = createDepartmentIfNotFound("HR_ADMIN", "Hành chính - Nhân sự", "Quản lý nhân sự, hồ sơ, phúc lợi nhân viên");
+        createDepartmentIfNotFound("MARKETING", "Marketing & Phát triển Thị trường", "Truyền thông, tiếp thị và phát triển thị trường");
+        createCategoryIfNotFound("ASSET_ADMIN", "Bàn giao & Thiết bị", "Bàn giao, mượn thiết bị văn phòng, hành chính", hrDeptEnsure);
+
         // Đảm bảo luôn có 4 tài khoản chuẩn (admin/manager/agent/customer - password123) ngay cả khi Flyway V2 đã seed
         if (userRepository.existsByUsername("manager") && userRepository.existsByUsername("agent") && userRepository.existsByUsername("customer")) {
             log.info("Dữ liệu tài khoản chuẩn HelpDesk đã tồn tại. Bỏ qua bước khởi tạo mẫu.");
@@ -66,6 +88,7 @@ public class DataInitializer implements CommandLineRunner {
         Department prodDept = createDepartmentIfNotFound("PROD_DEV", "Phát triển Sản phẩm", "Bộ phận nghiên cứu và phát triển phần mềm công nghệ");
         Department finDept = createDepartmentIfNotFound("FINANCE", "Kế toán - Tài chính", "Quản lý tài chính, hóa đơn, thanh toán");
         Department hrDept = createDepartmentIfNotFound("HR_ADMIN", "Hành chính - Nhân sự", "Quản lý nhân sự, hồ sơ, phúc lợi nhân viên");
+        Department mktDept = createDepartmentIfNotFound("MARKETING", "Marketing & Phát triển Thị trường", "Truyền thông, tiếp thị và phát triển thị trường");
 
         // 2. Priorities
         Priority priLow = createPriorityIfNotFound("LOW", "Thấp", 10, "#28A745", "Vấn đề nhỏ, ít ảnh hưởng công việc");
@@ -78,6 +101,7 @@ public class DataInitializer implements CommandLineRunner {
         Category catNetwork = createCategoryIfNotFound("NETWORK_VPN", "Mạng & VPN", "Sự cố Wifi, mạng LAN, kết nối VPN từ xa", itDept);
         Category catSoftware = createCategoryIfNotFound("SOFTWARE", "Phần mềm", "Lỗi phần mềm nghiệp vụ, bản quyền, hệ điều hành", prodDept);
         Category catAccount = createCategoryIfNotFound("ACCOUNT", "Tài khoản", "Cấp mới, reset mật khẩu, phân quyền tài khoản", itDept);
+        Category catAsset = createCategoryIfNotFound("ASSET_ADMIN", "Bàn giao & Thiết bị", "Bàn giao, mượn thiết bị văn phòng, hành chính", hrDept);
 
         // 4. SLA Policies
         SlaPolicy slaUrgent = createSlaPolicyIfNotFound("SLA Khẩn cấp", "Phản hồi trong 15 phút, giải quyết trong 2 giờ", null, priUrgent, 15, 120);
@@ -89,9 +113,14 @@ public class DataInitializer implements CommandLineRunner {
         String encodedPass = passwordEncoder.encode("password123");
 
         User adminUser = createUserIfNotFound("admin", "admin@doanhnghiep.vn", encodedPass, "Nguyễn Quang Dũng", "0901.234.567", UserRole.ADMIN, itDept);
+        if (!passwordEncoder.matches("password123", adminUser.getPasswordHash()) || !Boolean.TRUE.equals(adminUser.getIsActive())) {
+            adminUser.setPasswordHash(passwordEncoder.encode("password123"));
+            adminUser.setIsActive(true);
+            userRepository.save(adminUser);
+        }
         User managerUser = createUserIfNotFound("manager", "cuc.lt@doanhnghiep.vn", encodedPass, "Lê Thị Cúc", "0902.345.678", UserRole.MANAGER, itDept);
         User agentUser = createUserIfNotFound("agent", "binh.tv@doanhnghiep.vn", encodedPass, "Trần Văn Bình", "0904.567.890", UserRole.AGENT, itDept);
-        User customerUser = createUserIfNotFound("customer", "trang.nt@doanhnghiep.vn", encodedPass, "Nguyễn Thu Trang", "0912.345.678", UserRole.CUSTOMER, hrDept);
+        User customerUser = createUserIfNotFound("customer", "trang.nt@doanhnghiep.vn", encodedPass, "Nguyễn Thu Trang", "0912.345.678", UserRole.CUSTOMER, mktDept);
 
         // Set manager for itDept
         itDept.setManager(managerUser);

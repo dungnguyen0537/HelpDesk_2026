@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
   Search,
@@ -33,24 +33,41 @@ export default function CustomerFAQPage() {
     votedArticles,
   } = useKnowledgeStore();
 
-  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const initialQuery = searchParams.get('q') || '';
   const [activeTab, setActiveTab] = useState('KB'); // 'KB' | 'FAQ'
   const [searchTerm, setSearchTerm] = useState(initialQuery);
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [expandedId, setExpandedId] = useState(1);
+  const [helpfulFaqVotes, setHelpfulFaqVotes] = useState({});
+  const [selectedArticleId, setSelectedArticleId] = useState(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const lastOpenedParamRef = useRef(null);
 
   useEffect(() => {
     const q = searchParams.get('q');
     if (q !== null) {
       setSearchTerm(q);
     }
-  }, [searchParams]);
-  const [selectedCategory, setSelectedCategory] = useState('ALL');
-  const [expandedId, setExpandedId] = useState(1);
-  const [helpfulFaqVotes, setHelpfulFaqVotes] = useState({});
-  const [selectedArticleId, setSelectedArticleId] = useState(null);
-  const [copiedLink, setCopiedLink] = useState(false);
+    const articleParam = searchParams.get('article');
+    if (articleParam) {
+      const matched = articles.find((a) => String(a.id) === String(articleParam));
+      if (matched) {
+        setActiveTab('KB');
+        setSelectedArticleId(matched.id);
+        if (lastOpenedParamRef.current !== String(matched.id)) {
+          lastOpenedParamRef.current = String(matched.id);
+          incrementViews(matched.id);
+        }
+      }
+    }
+  }, [searchParams, articles, incrementViews]);
 
-  const selectedArticle = articles.find((a) => a.id === selectedArticleId) || null;
+  const selectedArticle =
+    selectedArticleId !== null
+      ? articles.find((a) => String(a.id) === String(selectedArticleId)) || null
+      : null;
 
   const faqs = [
     {
@@ -93,12 +110,256 @@ export default function CustomerFAQPage() {
   const handleOpenArticle = (art) => {
     incrementViews(art.id);
     setSelectedArticleId(art.id);
+    setCopiedLink(false);
   };
 
-  const copyArticleLink = () => {
-    navigator.clipboard.writeText(window.location.href);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+  const handleCloseArticle = () => {
+    setSelectedArticleId(null);
+    setCopiedLink(false);
+    lastOpenedParamRef.current = null;
+    if (searchParams.has('article')) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('article');
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
+
+  const copyArticleLink = async () => {
+    if (!selectedArticle) return;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?article=${encodeURIComponent(selectedArticle.id)}`;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      } else {
+        const tempInput = document.createElement('input');
+        tempInput.value = shareUrl;
+        document.body.appendChild(tempInput);
+        tempInput.select();
+        document.execCommand('copy');
+        document.body.removeChild(tempInput);
+      }
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      setCopiedLink(false);
+    }
+  };
+
+  const escapeHtml = (value) =>
+    String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const renderInlineFormatted = (rawText) => {
+    if (!rawText) return '';
+    const codeTokens = [];
+    const linkTokens = [];
+    let formatted = escapeHtml(String(rawText).replace(/\u0000/g, ''));
+
+    // 1. Tokenize inline `code` first so markdown characters inside code are untouched
+    formatted = formatted.replace(/`([^`]+)`/g, (_, codeText) => {
+      const token = `\u0000CODE_${codeTokens.length}\u0000`;
+      codeTokens.push(
+        `<code class="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-800 font-mono text-[11px] border border-slate-200 font-semibold">${codeText}</code>`
+      );
+      return token;
+    });
+
+    // 2. Tokenize safe markdown links [label](url) BEFORE **bold** so `**` inside URLs can never break out of href="..."
+    formatted = formatted.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, rawUrl) => {
+      const trimmedUrl = rawUrl.trim();
+      const hasUnsafeEntities = /&(?:quot|#39|lt|gt);/i.test(trimmedUrl);
+      const formattedLabel = label.replace(
+        /\*\*([^*]+)\*\*/g,
+        (__, boldLabel) => `<strong class="font-bold text-slate-900">${boldLabel}</strong>`
+      );
+
+      if (!hasUnsafeEntities && /^\/(?!\/)[^\s]*$/.test(trimmedUrl)) {
+        let targetPath = trimmedUrl;
+        if (targetPath === '/profile' || targetPath.startsWith('/profile?')) {
+          targetPath = `/portal${targetPath}`;
+        } else if (targetPath === '/tickets/new') {
+          targetPath = '/portal/create-ticket';
+        } else if (targetPath === '/knowledge-base' || targetPath.startsWith('/knowledge-base?')) {
+          targetPath = targetPath.replace(/^\/knowledge-base/, '/portal/faq');
+        }
+        const token = `\u0000LINK_${linkTokens.length}\u0000`;
+        linkTokens.push(
+          `<a href="${targetPath}" data-internal-link="true" class="text-primary-600 hover:text-primary-700 font-semibold underline underline-offset-2">${formattedLabel}</a>`
+        );
+        return token;
+      }
+
+      if (!hasUnsafeEntities && /^https:\/\/[^\s]+$/i.test(trimmedUrl)) {
+        const token = `\u0000LINK_${linkTokens.length}\u0000`;
+        linkTokens.push(
+          `<a href="${trimmedUrl}" target="_blank" rel="noopener noreferrer" class="text-primary-600 hover:text-primary-700 font-semibold underline underline-offset-2">${formattedLabel}</a>`
+        );
+        return token;
+      }
+
+      return `${formattedLabel} (${trimmedUrl})`;
+    });
+
+    // 3. Format **bold** outside links & code using callback replacement
+    formatted = formatted.replace(
+      /\*\*([^*]+)\*\*/g,
+      (_, boldText) => `<strong class="font-bold text-slate-900">${boldText}</strong>`
+    );
+
+    // 4. Restore link tokens, then code tokens (allows inline `code` inside link labels too)
+    formatted = formatted.replace(/\u0000LINK_(\d+)\u0000/g, (_, idx) => linkTokens[Number(idx)] || '');
+    formatted = formatted.replace(/\u0000CODE_(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '');
+
+    return formatted;
+  };
+
+  const renderArticleBody = (content) => {
+    if (!content) return null;
+
+    const lines = String(content).split('\n');
+    const elements = [];
+    let inCodeBlock = false;
+    let codeBuffer = [];
+
+    lines.forEach((line, index) => {
+      const trimmed = line.trim();
+
+      if (trimmed.startsWith('```')) {
+        if (inCodeBlock) {
+          elements.push(
+            <div
+              key={`code-${index}`}
+              className="my-3 p-4 rounded-xl bg-slate-950 text-emerald-400 font-mono text-xs overflow-x-auto border border-slate-800 shadow-inner"
+            >
+              <pre>{codeBuffer.join('\n')}</pre>
+            </div>
+          );
+          codeBuffer = [];
+          inCodeBlock = false;
+        } else {
+          inCodeBlock = true;
+        }
+        return;
+      }
+
+      if (inCodeBlock) {
+        codeBuffer.push(line);
+        return;
+      }
+
+      if (!trimmed) {
+        elements.push(<div key={`sp-${index}`} className="h-2" />);
+        return;
+      }
+
+      if (trimmed.startsWith('### ')) {
+        const title = trimmed.slice(4);
+        elements.push(
+          <h3
+            key={`h3-${index}`}
+            className="text-sm sm:text-base font-bold text-slate-900 mt-4 mb-2 pb-1.5 border-b border-slate-100 flex items-center space-x-2"
+          >
+            <span dangerouslySetInnerHTML={{ __html: renderInlineFormatted(title) }} />
+          </h3>
+        );
+        return;
+      }
+
+      if (trimmed.startsWith('## ')) {
+        const title = trimmed.slice(3);
+        elements.push(
+          <h2
+            key={`h2-${index}`}
+            className="text-base sm:text-lg font-bold text-slate-900 mt-5 mb-2 pb-1.5 border-b border-slate-200"
+          >
+            <span dangerouslySetInnerHTML={{ __html: renderInlineFormatted(title) }} />
+          </h2>
+        );
+        return;
+      }
+
+      if (trimmed.startsWith('# ')) {
+        const title = trimmed.slice(2);
+        elements.push(
+          <h2
+            key={`h1-${index}`}
+            className="text-base sm:text-lg font-bold text-slate-900 mt-5 mb-2 pb-1.5 border-b border-slate-200"
+          >
+            <span dangerouslySetInnerHTML={{ __html: renderInlineFormatted(title) }} />
+          </h2>
+        );
+        return;
+      }
+
+      const orderedMatch = trimmed.match(/^(\d+)\.\s+(.*)/);
+      if (orderedMatch) {
+        const num = orderedMatch[1];
+        const text = orderedMatch[2];
+        elements.push(
+          <div key={`ol-${index}`} className="flex items-start space-x-2.5 my-1.5 ml-2">
+            <span className="w-5 h-5 rounded-full bg-primary-100 text-primary-700 font-bold text-[11px] flex items-center justify-center flex-shrink-0 mt-0.5">
+              {num}
+            </span>
+            <div
+              className="text-xs sm:text-sm text-slate-700 leading-relaxed flex-1"
+              dangerouslySetInnerHTML={{ __html: renderInlineFormatted(text) }}
+            />
+          </div>
+        );
+        return;
+      }
+
+      if (trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('+ ')) {
+        const text = trimmed.substring(2);
+        elements.push(
+          <div key={`ul-${index}`} className="flex items-start space-x-2 my-1 ml-4">
+            <span className="w-1.5 h-1.5 rounded-full bg-primary-600 mt-2 flex-shrink-0" />
+            <div
+              className="text-xs sm:text-sm text-slate-700 leading-relaxed flex-1"
+              dangerouslySetInnerHTML={{ __html: renderInlineFormatted(text) }}
+            />
+          </div>
+        );
+        return;
+      }
+
+      elements.push(
+        <p
+          key={`p-${index}`}
+          className="text-xs sm:text-sm text-slate-700 leading-relaxed my-1"
+          dangerouslySetInnerHTML={{ __html: renderInlineFormatted(line) }}
+        />
+      );
+    });
+
+    if (inCodeBlock && codeBuffer.length > 0) {
+      elements.push(
+        <div
+          key="code-eof"
+          className="my-3 p-4 rounded-xl bg-slate-950 text-emerald-400 font-mono text-xs overflow-x-auto border border-slate-800 shadow-inner"
+        >
+          <pre>{codeBuffer.join('\n')}</pre>
+        </div>
+      );
+    }
+
+    return elements;
+  };
+
+  const handleArticleBodyClick = (e) => {
+    const anchor = e.target.closest('a[data-internal-link="true"]');
+    if (anchor) {
+      e.preventDefault();
+      const href = anchor.getAttribute('href');
+      if (href) {
+        handleCloseArticle();
+        navigate(href);
+      }
+    }
   };
 
   const filteredFaqs = faqs.filter((faq) => {
@@ -111,10 +372,11 @@ export default function CustomerFAQPage() {
 
   const filteredArticles = articles.filter((art) => {
     const matchesCat = selectedCategory === 'ALL' || art.category === selectedCategory;
+    const qLower = searchTerm.toLowerCase();
     const matchesSearch =
-      art.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      art.summary.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      art.categoryName.toLowerCase().includes(searchTerm.toLowerCase());
+      (art.title || '').toLowerCase().includes(qLower) ||
+      (art.summary || '').toLowerCase().includes(qLower) ||
+      (art.categoryName || '').toLowerCase().includes(qLower);
     return matchesCat && matchesSearch;
   });
 
@@ -152,6 +414,7 @@ export default function CustomerFAQPage() {
       <div className="flex justify-center border-b border-slate-200">
         <div className="flex space-x-4">
           <button
+            type="button"
             onClick={() => {
               setActiveTab('KB');
               setSelectedCategory('ALL');
@@ -166,6 +429,7 @@ export default function CustomerFAQPage() {
             <span>Cẩm Nang Kỹ Thuật ({articles.length})</span>
           </button>
           <button
+            type="button"
             onClick={() => {
               setActiveTab('FAQ');
               setSelectedCategory('ALL');
@@ -186,6 +450,7 @@ export default function CustomerFAQPage() {
       {activeTab === 'KB' ? (
         <div className="flex flex-wrap justify-center gap-2">
           <button
+            type="button"
             onClick={() => setSelectedCategory('ALL')}
             className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${
               selectedCategory === 'ALL'
@@ -200,6 +465,7 @@ export default function CustomerFAQPage() {
             return (
               <button
                 key={cat.id}
+                type="button"
                 onClick={() => setSelectedCategory(cat.id)}
                 className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${
                   selectedCategory === cat.id
@@ -217,6 +483,7 @@ export default function CustomerFAQPage() {
           {['ALL', 'Phần cứng', 'Mạng', 'Phần mềm', 'Tài khoản'].map((cat) => (
             <button
               key={cat}
+              type="button"
               onClick={() => setSelectedCategory(cat)}
               className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
                 selectedCategory === cat
@@ -299,6 +566,7 @@ export default function CustomerFAQPage() {
                 className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs transition-all"
               >
                 <button
+                  type="button"
                   onClick={() => setExpandedId(isOpen ? null : faq.id)}
                   className="w-full p-5 text-left flex items-start justify-between gap-4 hover:bg-slate-50/50 transition-colors"
                 >
@@ -331,6 +599,7 @@ export default function CustomerFAQPage() {
                       <span>{faq.views} người đã xem bài viết này</span>
 
                       <button
+                        type="button"
                         onClick={() => handleVoteFaq(faq.id)}
                         className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-all ${
                           helpfulFaqVotes[faq.id]
@@ -353,7 +622,7 @@ export default function CustomerFAQPage() {
       {/* ARTICLE READER MODAL (FOR CUSTOMER) */}
       {selectedArticle && (
         <div
-          onClick={() => setSelectedArticleId(null)}
+          onClick={handleCloseArticle}
           className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
         >
           <div
@@ -370,6 +639,7 @@ export default function CustomerFAQPage() {
               </div>
               <div className="flex items-center space-x-1 text-slate-400">
                 <button
+                  type="button"
                   onClick={copyArticleLink}
                   className="p-1.5 rounded-lg hover:text-slate-700 hover:bg-slate-200 transition-colors"
                   title="Sao chép liên kết"
@@ -377,7 +647,8 @@ export default function CustomerFAQPage() {
                   {copiedLink ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <Share2 className="w-4 h-4" />}
                 </button>
                 <button
-                  onClick={() => setSelectedArticleId(null)}
+                  type="button"
+                  onClick={handleCloseArticle}
                   className="p-1.5 rounded-lg hover:text-rose-600 hover:bg-rose-50 transition-colors"
                 >
                   <X className="w-5 h-5" />
@@ -401,8 +672,11 @@ export default function CustomerFAQPage() {
                 </div>
               </div>
 
-              <div className="whitespace-pre-line leading-relaxed text-slate-700 space-y-2">
-                {selectedArticle.content}
+              <div
+                onClick={handleArticleBodyClick}
+                className="space-y-1 font-sans leading-relaxed text-slate-700"
+              >
+                {renderArticleBody(selectedArticle.content)}
               </div>
 
               {/* Vote */}
@@ -413,6 +687,7 @@ export default function CustomerFAQPage() {
                 </div>
                 <div className="flex items-center space-x-2">
                   <button
+                    type="button"
                     onClick={() => voteArticle(selectedArticle.id, 'up')}
                     disabled={Boolean(votedArticles[selectedArticle.id])}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition-all ${

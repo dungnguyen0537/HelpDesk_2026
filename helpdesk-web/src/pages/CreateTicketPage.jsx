@@ -12,7 +12,6 @@ import {
 import Card from '../components/common/Card';
 import Button from '../components/common/Button';
 import Input from '../components/common/Input';
-import { ticketApi } from '../api/ticketApi';
 import { useTicketStore } from '../store/ticketStore';
 import { useAuthStore } from '../store/authStore';
 
@@ -33,6 +32,7 @@ export default function CreateTicketPage() {
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   const { createTicketAsync } = useTicketStore();
   const { user } = useAuthStore();
@@ -126,6 +126,7 @@ export default function CreateTicketPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setSubmitError('');
     setIsLoading(true);
 
     try {
@@ -138,6 +139,7 @@ export default function CreateTicketPage() {
         categoryId: formData.categoryId,
         priorityId: formData.priorityId,
         description: formData.description,
+        creatorId: user?.id || null,
         creator: creatorName,
         creatorEmail: creatorEmail,
         creatorUsername: user?.username || '',
@@ -149,7 +151,11 @@ export default function CreateTicketPage() {
         navigate('/tickets');
       }, 1000);
     } catch (err) {
-      console.error(err);
+      const msg =
+        err?.response?.data?.message ||
+        err?.message ||
+        'Không thể tạo phiếu yêu cầu lúc này. Vui lòng kiểm tra lại thông tin và thử lại.';
+      setSubmitError(msg);
     } finally {
       setIsLoading(false);
     }
@@ -160,6 +166,7 @@ export default function CreateTicketPage() {
       {/* Header */}
       <div className="flex items-center space-x-3">
         <button
+          type="button"
           onClick={() => navigate(-1)}
           className="p-2 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors"
         >
@@ -172,6 +179,13 @@ export default function CreateTicketPage() {
           </p>
         </div>
       </div>
+
+      {submitError && (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center space-x-2">
+          <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+          <span>{submitError}</span>
+        </div>
+      )}
 
       {success && (
         <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center space-x-2">

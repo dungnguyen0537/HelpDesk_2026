@@ -47,16 +47,24 @@ export default function LoginPage() {
           password: formData.password,
         });
       } catch (apiErr) {
-        // Nếu Backend trả về lỗi HTTP thật (400/401/403 - sai mật khẩu hoặc tài khoản chờ duyệt/bị khóa),
-        // KHÔNG rơi xuống mock local mà báo lỗi trực tiếp cho người dùng.
-        if (apiErr?.response) {
+        // Chỉ xem là lỗi xác thực chính thức từ Backend khi nhận mã 400/401/403/409 kèm JSON hợp lệ (có message hoặc success).
+        // Khi Backend :8080 tắt, Vite dev proxy trả HTTP 500 rỗng hoặc vite preview trả 404/405 -> phải fallback sang userStore.
+        const status = apiErr?.response?.status;
+        const data = apiErr?.response?.data;
+        const isAuthoritativeRejection =
+          [400, 401, 403, 409].includes(status) &&
+          data &&
+          typeof data === 'object' &&
+          ('message' in data || 'success' in data);
+
+        if (isAuthoritativeRejection) {
           const serverMsg =
-            apiErr.response.data?.message ||
+            data.message ||
             'Tên đăng nhập hoặc mật khẩu không chính xác.';
           setErrorMsg(serverMsg);
           return;
         }
-        // Chỉ fallback sang userStore khi Backend thật sự không kết nối được (mất mạng / offline)
+        // Fallback sang userStore khi Backend thật sự không kết nối được (offline / proxy 500 / preview 404-405)
       }
 
       const apiData = response?.data || response;

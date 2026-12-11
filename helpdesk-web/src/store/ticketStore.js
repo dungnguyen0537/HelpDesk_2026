@@ -548,7 +548,8 @@ export const useTicketStore = create(
 
           const mapped = items.map(mapBackendTicketToUi);
           set((state) => {
-            const existingById = new Map(state.tickets.map((t) => [t.id, t]));
+            const safePrev = Array.isArray(state.tickets) ? state.tickets : [];
+            const existingById = new Map(safePrev.map((t) => [t.id, t]));
             const mergedBackend = mapped.map((mt) => {
               const prev = existingById.get(mt.id);
               if (!prev) return mt;
@@ -562,6 +563,9 @@ export const useTicketStore = create(
                 feedback: prev.feedback || mt.feedback,
                 resolutionReason: prev.resolutionReason || mt.resolutionReason,
                 solutionText: prev.solutionText || mt.solutionText,
+                reopenCount: prev.reopenCount ?? mt.reopenCount ?? 0,
+                isEscalatedToManager: Boolean(prev.isEscalatedToManager || mt.isEscalatedToManager),
+                cancellationReason: prev.cancellationReason || mt.cancellationReason || '',
               };
             });
 
@@ -578,7 +582,9 @@ export const useTicketStore = create(
       // Sync comments for a specific ticket from Backend PostgreSQL
       fetchTicketComments: async (ticketId) => {
         if (!isBackendSession()) return;
-        const ticket = get().tickets.find((t) => t.id === ticketId);
+        const ticket = get().tickets.find(
+          (t) => t.id === ticketId || (t.backendId && String(t.backendId) === String(ticketId))
+        );
         if (!ticket?.backendId) return;
 
         try {
@@ -597,9 +603,19 @@ export const useTicketStore = create(
           }));
 
           set((state) => ({
-            tickets: state.tickets.map((t) =>
-              t.id === ticketId ? { ...t, comments: mappedComments } : t
-            ),
+            tickets: state.tickets.map((t) => {
+              if (t.id !== ticket.id) return t;
+              const prevComments = Array.isArray(t.comments) ? t.comments : [];
+              const mergedComments = mappedComments.map((mc) => {
+                const prevMatch = prevComments.find(
+                  (pc) => pc.id === mc.id || (pc.attachments?.length && pc.content === mc.content)
+                );
+                return prevMatch?.attachments?.length
+                  ? { ...mc, attachments: prevMatch.attachments }
+                  : { ...mc, attachments: [] };
+              });
+              return { ...t, comments: mergedComments };
+            }),
           }));
         } catch (err) {
           console.warn('Could not fetch ticket comments from backend:', err?.message);
@@ -692,6 +708,7 @@ export const useTicketStore = create(
           department: resolveDepartment(ticketData.department || ticketData.departmentId),
           category: resolveCategory(ticketData.category || ticketData.categoryId),
           creator: ticketData.creator || 'Người dùng hệ thống',
+          creatorId: ticketData.creatorId ?? null,
           creatorEmail: ticketData.creatorEmail || '',
           creatorUsername: ticketData.creatorUsername || '',
           requester: ticketData.requester || ticketData.creator || 'Người dùng hệ thống',
@@ -891,6 +908,8 @@ export const useTicketStore = create(
           if (target?.backendId && assigneeId && isBackendSession()) {
             ticketApi.assignTicket(target.backendId, Number(assigneeId)).catch(() => {});
           }
+        } else if (target?.backendId && isBackendSession()) {
+          ticketApi.assignTicket(target.backendId, null).catch(() => {});
         }
       },
 
@@ -899,11 +918,15 @@ export const useTicketStore = create(
         const { time, date, iso } = getCurrentTimestamp();
         const resolved = resolvePriority(newPriority);
         const sla = calculateSLA(resolved);
+        const target = get().tickets.find((t) => t.id === ticketId);
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
             if (ticket.id !== ticketId) return ticket;
             if (ticket.priority === resolved) return ticket;
+
+            const isDone = ticket.status === 'RESOLVED' || ticket.status === 'CLOSED';
+            const isCancelled = ticket.status === 'CANCELLED';
 
             const updatedHistory = [
               ...(ticket.history || []),
@@ -920,8 +943,8 @@ export const useTicketStore = create(
               ...ticket,
               priority: resolved,
               priorityCode: sla.priorityCode,
-              slaResolution: sla.slaResolution,
-              slaRemaining: sla.slaRemaining,
+              slaResolution: isCancelled ? 'Đã hủy' : isDone ? 'Đạt SLA' : sla.slaResolution,
+              slaRemaining: isCancelled ? 'Đã hủy' : isDone ? 'Đạt SLA' : sla.slaRemaining,
               slaNotice: sla.slaNotice,
               firstResponseSLA: sla.firstResponseSLA,
               resolutionSLA: sla.resolutionSLA,
@@ -930,11 +953,21 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        if (target?.backendId && isBackendSession() && target.priority !== resolved) {
+          ticketApi.updateTicketPriority(target.backendId, resolved).catch(() => {});
+        }
       },
 
-      // Add comment to a ticket
+      // Add comment to a ticket (supports UC05 / FR05 file & image attachments)
       addComment: (ticketId, comment) => {
         const { time, date, iso } = getCurrentTimestamp();
+        const safeAttachments = Array.isArray(comment.attachments) ? comment.attachments : [];
+        const safeContent =
+          (comment.content && comment.content.trim()) ||
+          (safeAttachments.length > 0
+            ? `Đính kèm tệp tin: ${safeAttachments.map((f) => f.name).join(', ')}`
+            : '');
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -951,9 +984,13 @@ export const useTicketStore = create(
               role: comment.role || 'AGENT',
               time: 'Vừa xong',
               createdAt: iso,
-              content: comment.content,
+              content: safeContent,
               isInternal: Boolean(comment.isInternal),
+              attachments: safeAttachments,
             };
+
+            const attachmentNote =
+              safeAttachments.length > 0 ? ` (đính kèm ${safeAttachments.length} tệp)` : '';
 
             const updatedHistory = [
               ...(ticket.history || []),
@@ -961,10 +998,11 @@ export const useTicketStore = create(
                 id: Date.now(),
                 time,
                 date,
-                content: `${comment.isInternal ? 'Thêm ghi chú nội bộ' : 'Thêm phản hồi'} bởi ${newComment.author}${
+                content: `${comment.isInternal ? 'Thêm ghi chú nội bộ' : 'Thêm phản hồi'}${attachmentNote} bởi ${newComment.author}${
                   ticket.status === 'WAITING_USER' && isCustomer ? ' (Đã mở lại đồng hồ xử lý -> Đang xử lý)' : ''
                 }`,
                 type: 'comment',
+                isInternal: Boolean(comment.isInternal),
               },
             ];
 
@@ -986,10 +1024,10 @@ export const useTicketStore = create(
         }
 
         const target = get().tickets.find((t) => t.id === ticketId);
-        if (target?.backendId && isBackendSession()) {
+        if (target?.backendId && isBackendSession() && safeContent) {
           ticketApi
             .addComment(target.backendId, {
-              content: comment.content,
+              content: safeContent,
               isInternal: Boolean(comment.isInternal),
             })
             .catch(() => {});
@@ -1040,6 +1078,8 @@ export const useTicketStore = create(
       reopenTicket: (ticketId, reason) => {
         const { time, date, iso } = getCurrentTimestamp();
         const target = get().tickets.find((t) => t.id === ticketId);
+        const nextReopenCount = (target?.reopenCount || 0) + 1;
+        const willEscalate = nextReopenCount >= 3;
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1078,8 +1118,26 @@ export const useTicketStore = create(
           }),
         }));
 
+        if (willEscalate) {
+          useAdminStore.getState().addNotification({
+            ticketId,
+            title: `Cảnh báo P1: Phiếu ${ticketId} mở lại lần ${nextReopenCount}, yêu cầu Quản lý can thiệp`,
+            type: 'sla_warning',
+          });
+        }
+
         if (target?.backendId && isBackendSession()) {
           ticketApi.updateTicketStatus(target.backendId, 'IN_PROGRESS', `Mở lại phiếu: ${reason || ''}`).catch(() => {});
+          if (willEscalate) {
+            try {
+              const savedUser = JSON.parse(localStorage.getItem('helpdesk_user') || 'null');
+              if (savedUser?.role && savedUser.role !== 'CUSTOMER') {
+                ticketApi.updateTicketPriority(target.backendId, 'URGENT').catch(() => {});
+              }
+            } catch {
+              // Ignore parse error; backend updateStatus escalates CUSTOMER 3rd reopen automatically
+            }
+          }
         }
       },
 
@@ -1135,8 +1193,8 @@ export const useTicketStore = create(
           // Search
           const matchesSearch =
             !search ||
-            ticket.id.toLowerCase().includes(search.toLowerCase()) ||
-            ticket.title.toLowerCase().includes(search.toLowerCase()) ||
+            (ticket.id || '').toLowerCase().includes(search.toLowerCase()) ||
+            (ticket.title || '').toLowerCase().includes(search.toLowerCase()) ||
             (ticket.creator && ticket.creator.toLowerCase().includes(search.toLowerCase())) ||
             (ticket.assignee && ticket.assignee.toLowerCase().includes(search.toLowerCase()));
 

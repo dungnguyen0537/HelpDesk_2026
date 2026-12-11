@@ -326,14 +326,14 @@ INSERT INTO departments (id, code, name, description, is_active) VALUES
 (4, 'FINANCE_ACC', 'Phòng Kế toán & Tài chính', 'Hóa đơn, thanh toán, hoàn tiền và đối soát', true)
 ON CONFLICT (code) DO NOTHING;
 
--- 2. USERS (Mật khẩu mẫu đã hash BCrypt: 'Password@123' -> '$2a$10$e8Z4wZ8hL4yDq1XoN.b68OUf91nJ7YF24Uf8d75eLzZ5K9U5hV6kO')
+-- 2. USERS (Mật khẩu mẫu đã hash BCrypt chuẩn xác: 'password123' -> '$2a$10$SH1/HJqX7./yIqM4wCwqae.e2iyExxQIgsEvnpMuzv/BFDJVw3LKC')
 INSERT INTO users (id, username, email, password_hash, full_name, phone_number, role, department_id, is_active) VALUES
-(1, 'admin', 'admin@helpdesk.com', '$2a$10$e8Z4wZ8hL4yDq1XoN.b68OUf91nJ7YF24Uf8d75eLzZ5K9U5hV6kO', 'Quản trị viên Hệ thống', '0901234567', 'ADMIN', 1, true),
-(2, 'manager_it', 'it.manager@helpdesk.com', '$2a$10$e8Z4wZ8hL4yDq1XoN.b68OUf91nJ7YF24Uf8d75eLzZ5K9U5hV6kO', 'Trưởng phòng Kỹ thuật', '0902345678', 'MANAGER', 1, true),
-(3, 'agent_nam', 'nam.agent@helpdesk.com', '$2a$10$e8Z4wZ8hL4yDq1XoN.b68OUf91nJ7YF24Uf8d75eLzZ5K9U5hV6kO', 'Nguyễn Văn Nam (Kỹ thuật viên)', '0903456789', 'AGENT', 1, true),
-(4, 'agent_hoa', 'hoa.agent@helpdesk.com', '$2a$10$e8Z4wZ8hL4yDq1XoN.b68OUf91nJ7YF24Uf8d75eLzZ5K9U5hV6kO', 'Lê Thị Hoa (Chăm sóc KH)', '0904567890', 'AGENT', 2, true),
-(5, 'cust_minh', 'minh.customer@gmail.com', '$2a$10$e8Z4wZ8hL4yDq1XoN.b68OUf91nJ7YF24Uf8d75eLzZ5K9U5hV6kO', 'Trần Quang Minh (Khách hàng)', '0915678901', 'CUSTOMER', NULL, true),
-(6, 'cust_lan', 'lan.customer@gmail.com', '$2a$10$e8Z4wZ8hL4yDq1XoN.b68OUf91nJ7YF24Uf8d75eLzZ5K9U5hV6kO', 'Hoàng Hương Lan (Khách hàng)', '0916789012', 'CUSTOMER', NULL, true)
+(1, 'admin', 'admin@helpdesk.com', '$2a$10$SH1/HJqX7./yIqM4wCwqae.e2iyExxQIgsEvnpMuzv/BFDJVw3LKC', 'Quản trị viên Hệ thống', '0901234567', 'ADMIN', 1, true),
+(2, 'manager_it', 'it.manager@helpdesk.com', '$2a$10$SH1/HJqX7./yIqM4wCwqae.e2iyExxQIgsEvnpMuzv/BFDJVw3LKC', 'Trưởng phòng Kỹ thuật', '0902345678', 'MANAGER', 1, true),
+(3, 'agent_nam', 'nam.agent@helpdesk.com', '$2a$10$SH1/HJqX7./yIqM4wCwqae.e2iyExxQIgsEvnpMuzv/BFDJVw3LKC', 'Nguyễn Văn Nam (Kỹ thuật viên)', '0903456789', 'AGENT', 1, true),
+(4, 'agent_hoa', 'hoa.agent@helpdesk.com', '$2a$10$SH1/HJqX7./yIqM4wCwqae.e2iyExxQIgsEvnpMuzv/BFDJVw3LKC', 'Lê Thị Hoa (Chăm sóc KH)', '0904567890', 'AGENT', 2, true),
+(5, 'cust_minh', 'minh.customer@gmail.com', '$2a$10$SH1/HJqX7./yIqM4wCwqae.e2iyExxQIgsEvnpMuzv/BFDJVw3LKC', 'Trần Quang Minh (Khách hàng)', '0915678901', 'CUSTOMER', NULL, true),
+(6, 'cust_lan', 'lan.customer@gmail.com', '$2a$10$SH1/HJqX7./yIqM4wCwqae.e2iyExxQIgsEvnpMuzv/BFDJVw3LKC', 'Hoàng Hương Lan (Khách hàng)', '0916789012', 'CUSTOMER', NULL, true)
 ON CONFLICT (username) DO NOTHING;
 
 -- Gán Manager cho phòng IT
