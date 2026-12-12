@@ -11,24 +11,21 @@ import {
   Loader2,
   Headphones,
   LifeBuoy,
-  Database,
+  ChevronDown,
+  ChevronUp,
+  EyeOff,
+  Eye,
 } from 'lucide-react';
-import { sendChatMessage } from '../../services/geminiService';
+import { sendChatMessage, prefetchChatbotContext } from '../../services/geminiService';
 import { useAuthStore } from '../../store/authStore';
 import { useKnowledgeStore } from '../../store/knowledgeStore';
 import { useTicketStore } from '../../store/ticketStore';
 import { isBackendSession } from '../../api/axiosClient';
 
-const ROLE_SCOPE_BADGES = {
-  ADMIN: 'Phạm vi DB: Quản trị Toàn hệ thống',
-  MANAGER: 'Phạm vi DB: Quản lý & Điều phối SLA',
-  AGENT: 'Phạm vi DB: Hàng đợi Kỹ thuật & Tri thức',
-  CUSTOMER: 'Phạm vi DB: Phiếu cá nhân & Tri thức',
-};
+const SUGGESTIONS_STORAGE_KEY = 'helpdesk_chatbot_suggestions_mode';
 
 export default function ChatbotWidget() {
   const { user } = useAuthStore();
-  const articlesCount = useKnowledgeStore((s) => (Array.isArray(s.articles) ? s.articles.length : 0));
   const syncKnowledgeFromBackend = useKnowledgeStore((s) => s.syncFromBackend);
   const fetchTickets = useTicketStore((s) => s.fetchTickets);
   const navigate = useNavigate();
@@ -38,29 +35,38 @@ export default function ChatbotWidget() {
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
+  // 'expanded' | 'collapsed' | 'hidden'
+  const [suggestionsMode, setSuggestionsMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SUGGESTIONS_STORAGE_KEY);
+      if (saved === 'expanded' || saved === 'collapsed' || saved === 'hidden') {
+        return saved;
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return 'collapsed';
+  });
+
+  const updateSuggestionsMode = (nextMode) => {
+    setSuggestionsMode(nextMode);
+    try {
+      localStorage.setItem(SUGGESTIONS_STORAGE_KEY, nextMode);
+    } catch {
+      // Ignore storage error
+    }
+  };
+
   const isStaff = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'AGENT';
 
-  const buildGreeting = (currentUser) => {
-    const staffMode =
-      currentUser?.role === 'ADMIN' ||
-      currentUser?.role === 'MANAGER' ||
-      currentUser?.role === 'AGENT';
-    return `Xin chào **${currentUser?.fullName || 'bạn'}**. Tôi là **Trợ Lý Kỹ Thuật HelpDesk** đã kết nối trực tiếp với **Cơ sở dữ liệu hệ thống** và **Kho Cơ sở tri thức**.
-
-Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
-* ${
-      staffMode
-        ? 'Thống kê nhanh hàng đợi Ticket đang mở, phiếu quá hạn SLA và phiếu đang gán cho bạn.'
-        : 'Tra cứu trực tiếp trạng thái, kỹ thuật viên phụ trách và phản hồi mới nhất trên các phiếu của bạn.'
-    }
-* Truy xuất hướng dẫn xử lý sự cố từ Cơ sở tri thức (VPN FortiClient, Máy in, Outlook, Tài khoản, ERP MISA).
-* Giải đáp chính sách cam kết SLA và quy trình phân quyền 4 vai trò trong hệ thống.`;
-  };
+  const buildGreeting = (currentUser) =>
+    `Xin chào **${currentUser?.fullName || 'bạn'}**. Tôi là **Trợ Lý Kỹ Thuật HelpDesk**.\nBạn hãy nhập câu hỏi cần hỗ trợ (tra cứu mã phiếu, hướng dẫn xử lý sự cố kỹ thuật hoặc quy định hệ thống).`;
 
   const [messages, setMessages] = useState(() => [
     {
       id: 1,
       sender: 'bot',
+      isGreeting: true,
       text: buildGreeting(user),
       time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
     },
@@ -68,11 +74,14 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
 
   const messagesEndRef = useRef(null);
 
-  // Sync live PostgreSQL Knowledge Base & Tickets when chat opens
+  // Sync & prefetch live PostgreSQL Knowledge Base & Tickets in background when chat opens
   useEffect(() => {
-    if (isOpen && !isMinimized && isBackendSession()) {
-      syncKnowledgeFromBackend();
-      fetchTickets();
+    if (isOpen && !isMinimized) {
+      prefetchChatbotContext();
+      if (isBackendSession()) {
+        syncKnowledgeFromBackend();
+        fetchTickets();
+      }
     }
   }, [isOpen, isMinimized, syncKnowledgeFromBackend, fetchTickets]);
 
@@ -82,6 +91,7 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
       {
         id: Date.now(),
         sender: 'bot',
+        isGreeting: true,
         text: buildGreeting(user),
         time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
       },
@@ -116,30 +126,78 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
 
     setInputMessage('');
 
+    const nowTime = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
     const userMsg = {
       id: Date.now(),
       sender: 'user',
       text: query,
-      time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+      time: nowTime,
     };
+    const streamingBotId = Date.now() + 1;
 
+    const historyBeforeSend = messages;
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
 
+    let streamedStarted = false;
+
     try {
-      const botReply = await sendChatMessage(messages, query);
-      const botMsg = {
-        id: Date.now() + 1,
-        sender: 'bot',
-        text: botReply,
-        time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      };
-      setMessages((prev) => [...prev, botMsg]);
+      const botReply = await sendChatMessage(historyBeforeSend, query, {
+        onStreamChunk: (partialText) => {
+          if (!partialText) return;
+          if (!streamedStarted) {
+            streamedStarted = true;
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: streamingBotId,
+                sender: 'bot',
+                text: partialText,
+                isStreaming: true,
+                time: new Date().toLocaleTimeString('vi-VN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }),
+              },
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === streamingBotId ? { ...m, text: partialText } : m))
+            );
+          }
+        },
+      });
+
+      const finalTime = new Date().toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      if (streamedStarted) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === streamingBotId
+              ? { ...m, text: botReply, isStreaming: false, time: finalTime }
+              : m
+          )
+        );
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: streamingBotId,
+            sender: 'bot',
+            text: botReply,
+            isStreaming: false,
+            time: finalTime,
+          },
+        ]);
+      }
     } catch {
       setMessages((prev) => [
-        ...prev,
+        ...prev.filter((m) => m.id !== streamingBotId),
         {
-          id: Date.now() + 1,
+          id: Date.now() + 2,
           sender: 'bot',
           text: 'Hệ thống hỗ trợ tự động tạm thời gián đoạn. Vui lòng liên hệ Hotline nội bộ 8888 hoặc tạo phiếu yêu cầu mới.',
           time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
@@ -155,6 +213,7 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
       {
         id: Date.now(),
         sender: 'bot',
+        isGreeting: true,
         text: buildGreeting(user),
         time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
       },
@@ -192,7 +251,6 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
     const codeTokens = [];
     const linkTokens = [];
 
-    // 1. Tokenize inline `code` first
     let working = escaped.replace(/`([^`]+)`/g, (_, codeBody) => {
       const idx = codeTokens.length;
       const cls = isUserBubble
@@ -202,7 +260,6 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
       return `\u0000CODE_${idx}\u0000`;
     });
 
-    // 2. Tokenize safe internal SPA links [label](/route) before **bold**
     working = working.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, rawUrl) => {
       const trimmedUrl = rawUrl.trim();
       if (
@@ -223,10 +280,8 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
       return `\u0000LINK_${idx}\u0000`;
     });
 
-    // 3. Format **bold**
     working = working.replace(/\*\*([^*]+)\*\*/g, (_, b) => `<strong>${b}</strong>`);
 
-    // 4. Restore tokens safely via callbacks
     working = working.replace(/\u0000LINK_(\d+)\u0000/g, (_, idx) => linkTokens[Number(idx)] || '');
     working = working.replace(/\u0000CODE_(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '');
     return working;
@@ -258,6 +313,8 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
     });
   };
 
+  const hasStreamingMessage = messages.some((m) => m.isStreaming);
+
   return (
     <div className="fixed bottom-20 sm:bottom-6 right-3 sm:right-6 z-50 font-sans">
       {/* Floating Toggle Button */}
@@ -282,7 +339,7 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
               Trợ Lý AI HelpDesk
             </span>
             <span className="block text-[10px] text-slate-400 leading-none mt-0.5">
-              Kết nối DB & Tri thức
+              Hỗ trợ trực tuyến
             </span>
           </div>
         </button>
@@ -309,7 +366,7 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
                   Trợ Lý Kỹ Thuật AI HelpDesk
                 </h3>
                 <p className="text-[10px] text-slate-400">
-                  Truy xuất trực tiếp Cơ sở tri thức & Ticket
+                  Hỗ trợ tra cứu & hướng dẫn theo phân quyền
                 </p>
               </div>
             </div>
@@ -348,17 +405,6 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
 
           {!isMinimized && (
             <>
-              {/* Live DB & Knowledge Base Context Strip */}
-              <div className="px-3.5 py-1.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between text-[10px] text-slate-600 flex-shrink-0">
-                <span className="inline-flex items-center space-x-1 font-medium text-emerald-700">
-                  <Database className="w-3 h-3 text-emerald-600" />
-                  <span>Tri thức sẵn sàng: {articlesCount} tài liệu</span>
-                </span>
-                <span className="font-semibold text-slate-600 truncate ml-2">
-                  {ROLE_SCOPE_BADGES[user?.role] || ROLE_SCOPE_BADGES.CUSTOMER}
-                </span>
-              </div>
-
               {/* Message history */}
               <div
                 onClick={handleMessageClick}
@@ -398,13 +444,13 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
                           msg.sender === 'user' ? 'text-primary-200' : 'text-slate-400'
                         }`}
                       >
-                        {msg.time}
+                        {msg.isStreaming ? 'Đang trả lời...' : msg.time}
                       </span>
                     </div>
                   </div>
                 ))}
 
-                {isLoading && (
+                {isLoading && !hasStreamingMessage && (
                   <div className="flex items-start space-x-2.5">
                     <div className="w-7 h-7 rounded-lg bg-slate-800 text-slate-200 flex items-center justify-center flex-shrink-0">
                       <Headphones className="w-3.5 h-3.5" />
@@ -412,7 +458,7 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
                     <div className="bg-white border border-slate-200 rounded-xl rounded-tl-none px-3.5 py-2.5 shadow-2xs">
                       <div className="flex items-center space-x-1.5 text-slate-500 text-[11px]">
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-primary-600" />
-                        <span>Đang truy xuất dữ liệu hệ thống & tri thức...</span>
+                        <span>Đang phản hồi...</span>
                       </div>
                     </div>
                   </div>
@@ -421,36 +467,91 @@ Tôi có thể hỗ trợ theo đúng phân quyền của bạn:
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Quick Prompt Suggestions */}
-              {messages.length <= 3 && (
-                <div className="px-3.5 py-2 bg-slate-100 border-t border-slate-200 overflow-x-auto flex-shrink-0">
-                  <span className="block text-[10px] font-semibold text-slate-500 mb-1 uppercase tracking-wider">
-                    Truy vấn dữ liệu & tri thức nhanh:
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {suggestions.map((s, idx) => (
-                      <button
-                        type="button"
-                        key={idx}
-                        onClick={() => handleSend(s)}
-                        className="text-[11px] px-2.5 py-1 rounded-lg bg-white hover:bg-primary-50 text-slate-700 hover:text-primary-700 border border-slate-200 transition-colors shadow-2xs whitespace-nowrap cursor-pointer"
-                      >
-                        {s}
-                      </button>
-                    ))}
+              {/* Collapsible & Hideable Quick Prompt Suggestions */}
+              {suggestionsMode !== 'hidden' && (
+                <div
+                  data-testid="chatbot-quick-prompts"
+                  className="px-3.5 py-1.5 bg-slate-100 border-t border-slate-200 flex-shrink-0"
+                >
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      data-testid="toggle-quick-prompts"
+                      onClick={() =>
+                        updateSuggestionsMode(
+                          suggestionsMode === 'expanded' ? 'collapsed' : 'expanded'
+                        )
+                      }
+                      className="inline-flex items-center space-x-1 text-[10px] font-semibold text-slate-600 hover:text-slate-900 uppercase tracking-wider cursor-pointer py-0.5"
+                      title={
+                        suggestionsMode === 'expanded'
+                          ? 'Thu gọn danh sách gợi ý'
+                          : 'Mở danh sách câu hỏi gợi ý nhanh'
+                      }
+                    >
+                      {suggestionsMode === 'expanded' ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                      ) : (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
+                      )}
+                      <span>Truy vấn dữ liệu & tri thức nhanh</span>
+                      <span className="normal-case font-medium text-primary-600 ml-1">
+                        ({suggestionsMode === 'expanded' ? 'Thu gọn' : 'Mở'})
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="hide-quick-prompts"
+                      onClick={() => updateSuggestionsMode('hidden')}
+                      className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-slate-500 hover:text-rose-600 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                      title="Ẩn thanh gợi ý nhanh"
+                    >
+                      <EyeOff className="w-3 h-3" />
+                      <span>Ẩn</span>
+                    </button>
                   </div>
+
+                  {suggestionsMode === 'expanded' && (
+                    <div className="flex flex-wrap gap-1.5 mt-1.5 pb-0.5">
+                      {suggestions.map((s, idx) => (
+                        <button
+                          type="button"
+                          key={idx}
+                          onClick={() => handleSend(s)}
+                          className="text-[11px] px-2.5 py-1 rounded-lg bg-white hover:bg-primary-50 text-slate-700 hover:text-primary-700 border border-slate-200 transition-colors shadow-2xs whitespace-nowrap cursor-pointer"
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* Shortcut Banner to Create Ticket */}
-              <div className="px-3.5 py-2 bg-primary-50/80 border-t border-primary-100 flex items-center justify-between text-xs flex-shrink-0">
-                <span className="text-slate-600">
-                  Cần nhân viên kỹ thuật hỗ trợ trực tiếp?
-                </span>
+              {/* Shortcut Banner to Create Ticket + Restore Suggestions if Hidden */}
+              <div className="px-3.5 py-2 bg-primary-50/80 border-t border-primary-100 flex items-center justify-between text-xs flex-shrink-0 gap-2">
+                <div className="flex items-center space-x-2 min-w-0">
+                  <span className="text-slate-600 truncate">
+                    Cần kỹ thuật viên hỗ trợ trực tiếp?
+                  </span>
+                  {suggestionsMode === 'hidden' && (
+                    <button
+                      type="button"
+                      data-testid="restore-quick-prompts"
+                      onClick={() => updateSuggestionsMode('expanded')}
+                      className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 hover:text-primary-600 hover:border-primary-300 transition-colors flex-shrink-0 cursor-pointer"
+                      title="Hiện lại câu hỏi gợi ý nhanh"
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>Hiện gợi ý</span>
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={handleCreateTicketRedirect}
-                  className="font-semibold text-primary-600 hover:text-primary-700 hover:underline inline-flex items-center space-x-1 text-xs cursor-pointer"
+                  className="font-semibold text-primary-600 hover:text-primary-700 hover:underline inline-flex items-center space-x-1 text-xs flex-shrink-0 cursor-pointer"
                 >
                   <PlusCircle className="w-3.5 h-3.5" />
                   <span>Tạo Phiếu Yêu Cầu</span>

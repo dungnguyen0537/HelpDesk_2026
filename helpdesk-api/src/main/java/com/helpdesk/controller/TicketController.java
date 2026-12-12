@@ -106,6 +106,15 @@ public class TicketController {
         return updateStatusPatch(id, request, userDetails);
     }
 
+    @PostMapping("/{id}/status")
+    @Operation(summary = "Cập nhật trạng thái ticket (POST - tương thích CDN/WAF)")
+    public ResponseEntity<ApiResponse<TicketResponse>> updateStatusPost(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateTicketStatusRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return updateStatusPatch(id, request, userDetails);
+    }
+
     @PatchMapping("/{id}/priority")
     @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
     @Operation(summary = "Cập nhật mức độ ưu tiên và tính lại SLA cho ticket")
@@ -127,6 +136,16 @@ public class TicketController {
         return updatePriorityPatch(id, request, userDetails);
     }
 
+    @PostMapping("/{id}/priority")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
+    @Operation(summary = "Cập nhật mức độ ưu tiên và tính lại SLA cho ticket (POST - tương thích CDN/WAF)")
+    public ResponseEntity<ApiResponse<TicketResponse>> updatePriorityPost(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateTicketPriorityRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return updatePriorityPatch(id, request, userDetails);
+    }
+
     @PatchMapping("/{id}/assign")
     @Operation(summary = "Phân công người xử lý ticket")
     public ResponseEntity<ApiResponse<TicketResponse>> assignTicketPatch(
@@ -140,6 +159,15 @@ public class TicketController {
     @PutMapping("/{id}/assign")
     @Operation(summary = "Phân công người xử lý ticket (PUT)")
     public ResponseEntity<ApiResponse<TicketResponse>> assignTicketPut(
+            @PathVariable Long id,
+            @Valid @RequestBody AssignTicketRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return assignTicketPatch(id, request, userDetails);
+    }
+
+    @PostMapping("/{id}/assign")
+    @Operation(summary = "Phân công người xử lý ticket (POST - tương thích CDN/WAF)")
+    public ResponseEntity<ApiResponse<TicketResponse>> assignTicketPost(
             @PathVariable Long id,
             @Valid @RequestBody AssignTicketRequest request,
             @AuthenticationPrincipal UserDetails userDetails) {

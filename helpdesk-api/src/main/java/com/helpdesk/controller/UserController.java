@@ -78,11 +78,27 @@ public class UserController {
         return ResponseEntity.ok(ApiResponse.success("Cập nhật thông tin thành công", response));
     }
 
+    @PostMapping("/{id}/update")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT', 'CUSTOMER')")
+    @Operation(summary = "Cập nhật thông tin người dùng theo ID (POST - tương thích CDN/WAF)")
+    public ResponseEntity<ApiResponse<UserResponse>> updateUserPost(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateUserRequest request) {
+        return updateUser(id, request);
+    }
+
     @DeleteMapping("/{id}")
     @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Khóa tài khoản người dùng (Admin)")
     public ResponseEntity<ApiResponse<Void>> deleteUser(@PathVariable Long id) {
         userService.deleteUser(id);
         return ResponseEntity.ok(ApiResponse.success("Vô hiệu hóa người dùng thành công", null));
+    }
+
+    @PostMapping("/{id}/deactivate")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Khóa tài khoản người dùng qua POST (Admin - tương thích CDN/WAF)")
+    public ResponseEntity<ApiResponse<Void>> deleteUserPost(@PathVariable Long id) {
+        return deleteUser(id);
     }
 }

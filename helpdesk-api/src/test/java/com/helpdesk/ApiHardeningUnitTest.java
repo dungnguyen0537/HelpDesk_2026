@@ -736,4 +736,74 @@ class ApiHardeningUnitTest {
                     .andExpect(content().json("{\"success\":false,\"status\":401,\"message\":\"Vui lòng đăng nhập để tiếp tục\"}"));
         }
     }
+
+    @Nested
+    @WebMvcTest(controllers = com.helpdesk.controller.TicketController.class)
+    @Import({SecurityConfig.class, JwtAuthenticationFilter.class})
+    class TicketPostMutationCompatibilityTest {
+
+        @Autowired
+        private MockMvc mockMvc;
+
+        @MockBean
+        private com.helpdesk.service.TicketService ticketService;
+
+        @MockBean
+        private com.helpdesk.service.DashboardService dashboardService;
+
+        @MockBean
+        private TicketRealtimeService ticketRealtimeService;
+
+        @MockBean
+        private com.helpdesk.security.JwtTokenProvider jwtTokenProvider;
+
+        @MockBean
+        private UserDetailsService userDetailsService;
+
+        @Test
+        void postAssignAndPostStatus_routeCleanlyThroughCdnSafePostEndpoints() throws Exception {
+            TicketResponse assignedResp = TicketResponse.builder()
+                    .id(4L)
+                    .ticketNumber("TIK-20261212-8722")
+                    .status(TicketStatus.ASSIGNED)
+                    .assignee(UserResponse.builder().id(3L).fullName("Nguyễn Văn Nam").role(UserRole.AGENT).build())
+                    .build();
+            TicketResponse inProgressResp = TicketResponse.builder()
+                    .id(4L)
+                    .ticketNumber("TIK-20261212-8722")
+                    .status(TicketStatus.IN_PROGRESS)
+                    .assignee(UserResponse.builder().id(3L).fullName("Nguyễn Văn Nam").role(UserRole.AGENT).build())
+                    .build();
+
+            when(ticketService.assignTicket(eq(4L), any(AssignTicketRequest.class), eq("admin")))
+                    .thenReturn(assignedResp);
+            when(ticketService.updateStatus(eq(4L), any(UpdateTicketStatusRequest.class), eq("admin")))
+                    .thenReturn(inProgressResp);
+
+            org.springframework.security.core.userdetails.User principal =
+                    new org.springframework.security.core.userdetails.User(
+                            "admin",
+                            "hashed",
+                            List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
+                    );
+            UsernamePasswordAuthenticationToken authToken =
+                    new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/tickets/4/assign")
+                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(authToken))
+                            .contentType("application/json")
+                            .content("{\"assigneeId\":3}"))
+                    .andExpect(status().isOk())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.success").value(true))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.status").value("ASSIGNED"));
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/tickets/4/status")
+                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(authToken))
+                            .contentType("application/json")
+                            .content("{\"status\":\"IN_PROGRESS\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.success").value(true))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.status").value("IN_PROGRESS"));
+        }
+    }
 }

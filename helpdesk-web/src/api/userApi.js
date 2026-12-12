@@ -14,10 +14,10 @@ export const userApi = {
   },
 
   updateUser: async (id, userData) => {
-    return await axiosClient.put(`/users/${id}`, userData);
+    return await axiosClient.post(`/users/${id}/update`, userData);
   },
 
   deleteUser: async (id) => {
-    return await axiosClient.delete(`/users/${id}`);
+    return await axiosClient.post(`/users/${id}/deactivate`, {});
   },
 };

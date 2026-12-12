@@ -14,15 +14,15 @@ export const ticketApi = {
   },
 
   updateTicketStatus: async (id, status, solutionNote) => {
-    return await axiosClient.patch(`/tickets/${id}/status`, { status, solutionNote });
+    return await axiosClient.post(`/tickets/${id}/status`, { status, solutionNote });
   },
 
   assignTicket: async (id, assigneeId, note) => {
-    return await axiosClient.patch(`/tickets/${id}/assign`, { assigneeId, note });
+    return await axiosClient.post(`/tickets/${id}/assign`, { assigneeId, note });
   },
 
   updateTicketPriority: async (id, priorityCode) => {
-    return await axiosClient.patch(`/tickets/${id}/priority`, { priorityCode });
+    return await axiosClient.post(`/tickets/${id}/priority`, { priorityCode });
   },
 
   getAgents: async () => {

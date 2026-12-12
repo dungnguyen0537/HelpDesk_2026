@@ -17,8 +17,8 @@ export const chatbotApi = {
     axiosClient.post('/chatbot/knowledge-base', payload),
 
   updateKnowledgeArticle: (id, payload) =>
-    axiosClient.put(`/chatbot/knowledge-base/${id}`, payload),
+    axiosClient.post(`/chatbot/knowledge-base/${id}/update`, payload),
 
   deleteKnowledgeArticle: (id) =>
-    axiosClient.delete(`/chatbot/knowledge-base/${id}`),
+    axiosClient.post(`/chatbot/knowledge-base/${id}/delete`, {}),
 };

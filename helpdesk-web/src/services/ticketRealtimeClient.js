@@ -68,6 +68,7 @@ export function connectTicketRealtime({
 
   let wsLive = false;
   let sseLive = false;
+  let wsConsecutiveFailures = 0;
 
   const emitConnectionState = () => {
     if (disposed || typeof onConnectionState !== 'function') return;
@@ -147,6 +148,7 @@ export function connectTicketRealtime({
         const parsed = JSON.parse(ev.data);
         if (parsed.eventType === 'CONNECTED') {
           wsLive = true;
+          wsConsecutiveFailures = 0;
           emitConnectionState();
           return;
         }
@@ -163,13 +165,18 @@ export function connectTicketRealtime({
 
     ws.onclose = () => {
       wsLive = false;
+      wsConsecutiveFailures += 1;
       if (wsPingTimer) {
         clearInterval(wsPingTimer);
         wsPingTimer = null;
       }
       emitConnectionState();
       if (!disposed && isBackendSession()) {
-        wsReconnectTimer = setTimeout(startWebSocket, 3500);
+        // Back off WebSocket retries gracefully when SSE stream is already active
+        const retryDelay = sseLive
+          ? Math.min(45000, 5000 * Math.pow(2, Math.min(wsConsecutiveFailures, 3)))
+          : Math.min(15000, 3500 * Math.min(wsConsecutiveFailures, 4));
+        wsReconnectTimer = setTimeout(startWebSocket, retryDelay);
       }
     };
 
@@ -252,7 +259,7 @@ export function connectTicketRealtime({
     }
   };
 
-  // 4. Silent single-ticket delta check (fast 3s when WS+SSE are unavailable, 8s safety check otherwise)
+  // 4. Silent single-ticket delta check (4s when neither WS nor SSE is live, 16s gentle reconciliation otherwise)
   if (backendId && isBackendSession() && typeof onSyncFallback === 'function') {
     let tickCount = 0;
     fallbackInterval = setInterval(() => {
@@ -261,10 +268,10 @@ export function connectTicketRealtime({
       tickCount += 1;
       if (!wsLive && !sseLive) {
         onSyncFallback();
-      } else if (tickCount % 3 === 0) {
+      } else if (tickCount % 4 === 0) {
         onSyncFallback();
       }
-    }, 3000);
+    }, 4000);
   }
 
   emitConnectionState();

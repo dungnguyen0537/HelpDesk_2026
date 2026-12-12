@@ -596,15 +596,121 @@ const mapBackendTicketToUi = (bt) => {
   };
 };
 
+const ticketMutationChains = new Map();
+const activeMutationCounts = new Map();
+const lastMutationCompletedAt = new Map();
+
+const getTicketMutationKeys = (ticket) => {
+  const keys = [];
+  if (ticket?.id) keys.push(`id:${ticket.id}`);
+  if (ticket?.backendId != null) keys.push(`bid:${ticket.backendId}`);
+  return keys;
+};
+
+const isTicketProtectedFromStaleGet = (ticket, requestStartedAt) => {
+  const keys = getTicketMutationKeys(ticket);
+  for (const key of keys) {
+    if ((activeMutationCounts.get(key) || 0) > 0) return true;
+    const completedAt = lastMutationCompletedAt.get(key) || 0;
+    if (completedAt > 0 && (completedAt >= requestStartedAt || Date.now() - completedAt < 1800)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const enqueueTicketBackendMutation = (ticket, runMutation) => {
+  const keys = getTicketMutationKeys(ticket);
+  const primaryKey = keys[0] || `id:${Date.now()}`;
+  keys.forEach((k) => {
+    activeMutationCounts.set(k, (activeMutationCounts.get(k) || 0) + 1);
+  });
+
+  const previousChain = ticketMutationChains.get(primaryKey) || Promise.resolve();
+  const nextPromise = previousChain
+    .catch(() => {})
+    .then(() => runMutation())
+    .finally(() => {
+      const doneAt = Date.now();
+      keys.forEach((k) => {
+        const remaining = Math.max(0, (activeMutationCounts.get(k) || 1) - 1);
+        if (remaining === 0) {
+          activeMutationCounts.delete(k);
+        } else {
+          activeMutationCounts.set(k, remaining);
+        }
+        lastMutationCompletedAt.set(k, doneAt);
+      });
+    });
+
+  ticketMutationChains.set(primaryKey, nextPromise);
+  return nextPromise;
+};
+
+const extractBackendErrorMessage = (err, fallbackMsg) => {
+  const msg =
+    err?.response?.data?.message ||
+    err?.response?.data?.error ||
+    (err?.response?.status === 403
+      ? 'Yêu cầu bị từ chối quyền hoặc tường lửa chặn kết nối. Vui lòng thử lại.'
+      : null) ||
+    err?.message;
+  return msg && typeof msg === 'string' && !msg.includes('<!DOCTYPE') ? msg : fallbackMsg;
+};
+
 export const useTicketStore = create(
   persist(
-    (set, get) => ({
+    (set, get) => {
+      const reconcileAuthoritativeTicket = (ticketId, rawBackendResponse) => {
+        const bt = rawBackendResponse?.data || rawBackendResponse;
+        if (!bt || (!bt.id && !bt.ticketNumber)) return null;
+        const mapped = mapBackendTicketToUi(bt);
+        set((state) => ({
+          tickets: state.tickets.map((t) => {
+            if (t.id !== ticketId && String(t.backendId) !== String(mapped.backendId)) return t;
+            return {
+              ...t,
+              status: mapped.status,
+              priority: mapped.priority,
+              priorityCode: mapped.priorityCode,
+              assignee: mapped.assignee,
+              assigneeId: mapped.assigneeId,
+              assignedTo: mapped.assignedTo,
+              slaResolution: mapped.slaResolution,
+              slaRemaining: mapped.slaRemaining,
+              slaNotice: mapped.slaNotice,
+              isBreached: mapped.isBreached,
+              updatedAt: mapped.updatedAt,
+            };
+          }),
+        }));
+        return mapped;
+      };
+
+      const rollbackTicketFromServerOrSnapshot = async (ticketId, backendId, snapshot) => {
+        if (backendId && isBackendSession()) {
+          try {
+            const fresh = await ticketApi.getTicketById(backendId);
+            if (reconcileAuthoritativeTicket(ticketId, fresh)) return;
+          } catch {
+            // Fall back to snapshot restore below
+          }
+        }
+        if (snapshot) {
+          set((state) => ({
+            tickets: state.tickets.map((t) => (t.id === ticketId ? snapshot : t)),
+          }));
+        }
+      };
+
+      return {
       tickets: initialTickets,
       isSyncing: false,
 
       // Sync tickets from Backend PostgreSQL when authenticated with a real JWT
       fetchTickets: async () => {
         if (!isBackendSession()) return;
+        const requestStartedAt = Date.now();
         set({ isSyncing: true });
         try {
           const res = await ticketApi.getTickets({ page: 0, size: 100 });
@@ -622,9 +728,25 @@ export const useTicketStore = create(
             const mergedBackend = mapped.map((mt) => {
               const prev = existingById.get(mt.id);
               if (!prev) return mt;
+              const protectLocalMeta = isTicketProtectedFromStaleGet(prev, requestStartedAt);
               return {
                 ...prev,
                 ...mt,
+                ...(protectLocalMeta
+                  ? {
+                      status: prev.status,
+                      priority: prev.priority,
+                      priorityCode: prev.priorityCode,
+                      assignee: prev.assignee,
+                      assigneeId: prev.assigneeId,
+                      assignedTo: prev.assignedTo,
+                      slaResolution: prev.slaResolution,
+                      slaRemaining: prev.slaRemaining,
+                      slaNotice: prev.slaNotice,
+                      isBreached: prev.isBreached,
+                      updatedAt: prev.updatedAt,
+                    }
+                  : {}),
                 comments: prev.comments?.length ? prev.comments : mt.comments,
                 attachments: prev.attachments?.length ? prev.attachments : mt.attachments,
                 history: prev.history?.length ? prev.history : mt.history,
@@ -710,6 +832,7 @@ export const useTicketStore = create(
           (t) => t.id === ticketId || (t.backendId && String(t.backendId) === String(ticketId))
         );
         if (!ticket?.backendId) return;
+        const requestStartedAt = Date.now();
 
         try {
           const [ticketRes, commentsRes] = await Promise.all([
@@ -769,7 +892,8 @@ export const useTicketStore = create(
                 }
               }
 
-              if (mappedTicket) {
+              // Do NOT overwrite optimistic or newly committed ticket metadata with a stale pre-mutation GET
+              if (mappedTicket && !isTicketProtectedFromStaleGet(t, requestStartedAt)) {
                 const metaChanged =
                   t.status !== mappedTicket.status ||
                   t.priority !== mappedTicket.priority ||
@@ -1005,7 +1129,7 @@ export const useTicketStore = create(
         return newTicket;
       },
 
-      // Update ticket status (enforces mandatory assignee before active processing)
+      // Update ticket status (enforces mandatory assignee before active processing & serializes after assignTicket)
       updateTicketStatus: (ticketId, newStatus) => {
         const { time, date, iso } = getCurrentTimestamp();
         const target = get().tickets.find((t) => t.id === ticketId);
@@ -1020,8 +1144,13 @@ export const useTicketStore = create(
         ].includes(newStatus);
 
         if (requiresAssignee && !targetHasAssignee) {
-          return false;
+          return Promise.resolve({
+            ok: false,
+            error: 'Bắt buộc phải phân công người phụ trách trước khi tiếp nhận xử lý.',
+          });
         }
+
+        const snapshot = target ? { ...target } : null;
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1060,14 +1189,32 @@ export const useTicketStore = create(
 
         if (target?.backendId && isBackendSession()) {
           const backendStatus = newStatus === 'WAITING_USER' ? 'PENDING' : newStatus;
-          ticketApi.updateTicketStatus(target.backendId, backendStatus).catch(() => {});
+          return enqueueTicketBackendMutation(target, async () => {
+            try {
+              const res = await ticketApi.updateTicketStatus(target.backendId, backendStatus);
+              const mapped = reconcileAuthoritativeTicket(ticketId, res);
+              return { ok: true, ticket: mapped };
+            } catch (err) {
+              await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);
+              return {
+                ok: false,
+                error: extractBackendErrorMessage(
+                  err,
+                  'Không thể cập nhật trạng thái phiếu lên máy chủ. Vui lòng thử lại.'
+                ),
+              };
+            }
+          });
         }
+
+        return Promise.resolve({ ok: true });
       },
 
       // Cancel ticket by creator before agent acceptance (FR03 / UC03 in Baocao_DA)
       cancelTicket: (ticketId, reason) => {
         const { time, date, iso } = getCurrentTimestamp();
         const target = get().tickets.find((t) => t.id === ticketId);
+        const snapshot = target ? { ...target } : null;
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1114,15 +1261,42 @@ export const useTicketStore = create(
         });
 
         if (target?.backendId && isBackendSession()) {
-          ticketApi.updateTicketStatus(target.backendId, 'CANCELLED', reason || 'Người dùng hủy phiếu').catch(() => {});
+          return enqueueTicketBackendMutation(target, async () => {
+            try {
+              const res = await ticketApi.updateTicketStatus(
+                target.backendId,
+                'CANCELLED',
+                reason || 'Người dùng hủy phiếu'
+              );
+              const mapped = reconcileAuthoritativeTicket(ticketId, res);
+              return { ok: true, ticket: mapped };
+            } catch (err) {
+              await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);
+              return {
+                ok: false,
+                error: extractBackendErrorMessage(err, 'Không thể hủy phiếu trên máy chủ.'),
+              };
+            }
+          });
         }
+
+        return Promise.resolve({ ok: true });
       },
 
-      // Assign technician (supports unassigning cleanly when assigneeName is empty)
+      // Assign technician (supports unassigning cleanly when assigneeName is empty & serializes before status updates)
       assignTicket: (ticketId, assigneeName, assigneeId = null) => {
         const { time, date, iso } = getCurrentTimestamp();
         const cleanAssignee = (assigneeName || '').trim();
         const target = get().tickets.find((t) => t.id === ticketId);
+
+        if (target?.backendId && isBackendSession() && cleanAssignee && !assigneeId) {
+          return Promise.resolve({
+            ok: false,
+            error: 'Chưa tải được mã định danh nhân sự phụ trách từ máy chủ. Vui lòng thử lại.',
+          });
+        }
+
+        const snapshot = target ? { ...target } : null;
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1205,12 +1379,29 @@ export const useTicketStore = create(
             title: `Phiếu ${ticketId} đã được phân công cho ${cleanAssignee}`,
             type: 'assigned',
           });
-          if (target?.backendId && assigneeId && isBackendSession()) {
-            ticketApi.assignTicket(target.backendId, Number(assigneeId)).catch(() => {});
-          }
-        } else if (target?.backendId && isBackendSession()) {
-          ticketApi.assignTicket(target.backendId, null).catch(() => {});
         }
+
+        if (target?.backendId && isBackendSession()) {
+          const payloadAssigneeId = cleanAssignee && assigneeId ? Number(assigneeId) : null;
+          return enqueueTicketBackendMutation(target, async () => {
+            try {
+              const res = await ticketApi.assignTicket(target.backendId, payloadAssigneeId);
+              const mapped = reconcileAuthoritativeTicket(ticketId, res);
+              return { ok: true, ticket: mapped };
+            } catch (err) {
+              await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);
+              return {
+                ok: false,
+                error: extractBackendErrorMessage(
+                  err,
+                  'Không thể lưu phân công người phụ trách lên máy chủ. Vui lòng thử lại.'
+                ),
+              };
+            }
+          });
+        }
+
+        return Promise.resolve({ ok: true });
       },
 
       // Update ticket priority & recalculate SLA (UC 2.6.5)
@@ -1219,6 +1410,7 @@ export const useTicketStore = create(
         const resolved = resolvePriority(newPriority);
         const sla = calculateSLA(resolved);
         const target = get().tickets.find((t) => t.id === ticketId);
+        const snapshot = target ? { ...target } : null;
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1255,8 +1447,22 @@ export const useTicketStore = create(
         }));
 
         if (target?.backendId && isBackendSession() && target.priority !== resolved) {
-          ticketApi.updateTicketPriority(target.backendId, resolved).catch(() => {});
+          return enqueueTicketBackendMutation(target, async () => {
+            try {
+              const res = await ticketApi.updateTicketPriority(target.backendId, resolved);
+              const mapped = reconcileAuthoritativeTicket(ticketId, res);
+              return { ok: true, ticket: mapped };
+            } catch (err) {
+              await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);
+              return {
+                ok: false,
+                error: extractBackendErrorMessage(err, 'Không thể cập nhật mức độ ưu tiên lên máy chủ.'),
+              };
+            }
+          });
         }
+
+        return Promise.resolve({ ok: true });
       },
 
       // Add comment to a ticket (supports UC05 / FR05 file & image attachments)
@@ -1372,8 +1578,13 @@ export const useTicketStore = create(
         const target = get().tickets.find((t) => t.id === ticketId);
         const targetHasAssignee = Boolean((target?.assignee || target?.assignedTo || '').trim());
         if (!targetHasAssignee) {
-          return false;
+          return Promise.resolve({
+            ok: false,
+            error: 'Bắt buộc phải phân công người phụ trách trước khi đánh dấu giải quyết.',
+          });
         }
+
+        const snapshot = target ? { ...target } : null;
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1418,14 +1629,29 @@ export const useTicketStore = create(
 
         if (target?.backendId && isBackendSession()) {
           const note = `Nguyên nhân: ${resolutionReason || 'Đã kiểm tra'}. Giải pháp: ${solutionText || 'Đã khắc phục'}`;
-          ticketApi.updateTicketStatus(target.backendId, 'RESOLVED', note).catch(() => {});
+          return enqueueTicketBackendMutation(target, async () => {
+            try {
+              const res = await ticketApi.updateTicketStatus(target.backendId, 'RESOLVED', note);
+              const mapped = reconcileAuthoritativeTicket(ticketId, res);
+              return { ok: true, ticket: mapped };
+            } catch (err) {
+              await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);
+              return {
+                ok: false,
+                error: extractBackendErrorMessage(err, 'Không thể lưu kết quả xử lý lên máy chủ.'),
+              };
+            }
+          });
         }
+
+        return Promise.resolve({ ok: true });
       },
 
       // Customer Reopen Ticket (Max 2 times, on 3rd escalate to Manager)
       reopenTicket: (ticketId, reason) => {
         const { time, date, iso } = getCurrentTimestamp();
         const target = get().tickets.find((t) => t.id === ticketId);
+        const snapshot = target ? { ...target } : null;
         const nextReopenCount = (target?.reopenCount || 0) + 1;
         const willEscalate = nextReopenCount >= 3;
 
@@ -1487,24 +1713,44 @@ export const useTicketStore = create(
         });
 
         if (target?.backendId && isBackendSession()) {
-          ticketApi.updateTicketStatus(target.backendId, 'IN_PROGRESS', `Mở lại phiếu: ${reason || ''}`).catch(() => {});
-          if (willEscalate) {
+          return enqueueTicketBackendMutation(target, async () => {
             try {
-              const savedUser = JSON.parse(localStorage.getItem('helpdesk_user') || 'null');
-              if (savedUser?.role && savedUser.role !== 'CUSTOMER') {
-                ticketApi.updateTicketPriority(target.backendId, 'URGENT').catch(() => {});
+              const res = await ticketApi.updateTicketStatus(
+                target.backendId,
+                'IN_PROGRESS',
+                `Mở lại phiếu: ${reason || ''}`
+              );
+              let mapped = reconcileAuthoritativeTicket(ticketId, res);
+              if (willEscalate) {
+                try {
+                  const savedUser = JSON.parse(localStorage.getItem('helpdesk_user') || 'null');
+                  if (savedUser?.role && savedUser.role !== 'CUSTOMER') {
+                    const prioRes = await ticketApi.updateTicketPriority(target.backendId, 'URGENT');
+                    mapped = reconcileAuthoritativeTicket(ticketId, prioRes) || mapped;
+                  }
+                } catch {
+                  // Ignore parse error; backend updateStatus escalates CUSTOMER 3rd reopen automatically
+                }
               }
-            } catch {
-              // Ignore parse error; backend updateStatus escalates CUSTOMER 3rd reopen automatically
+              return { ok: true, ticket: mapped };
+            } catch (err) {
+              await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);
+              return {
+                ok: false,
+                error: extractBackendErrorMessage(err, 'Không thể mở lại phiếu trên máy chủ.'),
+              };
             }
-          }
+          });
         }
+
+        return Promise.resolve({ ok: true });
       },
 
       // Rate ticket and submit CSAT feedback
       rateTicket: (ticketId, rating, feedback) => {
         const { time, date, iso } = getCurrentTimestamp();
         const target = get().tickets.find((t) => t.id === ticketId);
+        const snapshot = target ? { ...target } : null;
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1545,10 +1791,26 @@ export const useTicketStore = create(
         });
 
         if (target?.backendId && isBackendSession()) {
-          ticketApi
-            .updateTicketStatus(target.backendId, 'CLOSED', `Đánh giá ${rating}/5 sao: ${feedback || 'Hài lòng'}`)
-            .catch(() => {});
+          return enqueueTicketBackendMutation(target, async () => {
+            try {
+              const res = await ticketApi.updateTicketStatus(
+                target.backendId,
+                'CLOSED',
+                `Đánh giá ${rating}/5 sao: ${feedback || 'Hài lòng'}`
+              );
+              const mapped = reconcileAuthoritativeTicket(ticketId, res);
+              return { ok: true, ticket: mapped };
+            } catch (err) {
+              await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);
+              return {
+                ok: false,
+                error: extractBackendErrorMessage(err, 'Không thể đóng phiếu trên máy chủ.'),
+              };
+            }
+          });
         }
+
+        return Promise.resolve({ ok: true });
       },
 
       // Reset tickets back to initial seed
@@ -1592,7 +1854,8 @@ export const useTicketStore = create(
           return matchesSearch && matchesTab && matchesStatus && matchesPriority && matchesDept;
         });
       },
-    }),
+      };
+    },
     {
       name: 'helpdesk_tickets_store',
     }

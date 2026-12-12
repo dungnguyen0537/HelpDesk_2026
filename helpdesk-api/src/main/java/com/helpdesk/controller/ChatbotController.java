@@ -73,6 +73,16 @@ public class ChatbotController {
         return ResponseEntity.ok(ApiResponse.success("Cập nhật bài viết tri thức thành công", updated));
     }
 
+    @PostMapping("/knowledge-base/{id}/update")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
+    @Operation(summary = "Cập nhật bài viết Cơ sở tri thức qua POST (tương thích CDN/WAF)")
+    public ResponseEntity<ApiResponse<KnowledgeArticleDto>> updateArticlePost(
+            @PathVariable Long id,
+            @Valid @RequestBody KnowledgeArticleUpsertRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return updateArticle(id, request, userDetails);
+    }
+
     @DeleteMapping("/knowledge-base/{id}")
     @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
     @Operation(summary = "Lưu trữ / xóa bài viết Cơ sở tri thức trên PostgreSQL (Admin/Manager/Agent)")
@@ -81,5 +91,14 @@ public class ChatbotController {
             @AuthenticationPrincipal UserDetails userDetails) {
         chatbotContextService.deleteArticle(id, userDetails.getUsername());
         return ResponseEntity.ok(ApiResponse.success("Đã xóa bài viết khỏi Cơ sở tri thức", null));
+    }
+
+    @PostMapping("/knowledge-base/{id}/delete")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
+    @Operation(summary = "Lưu trữ / xóa bài viết Cơ sở tri thức qua POST (tương thích CDN/WAF)")
+    public ResponseEntity<ApiResponse<Void>> deleteArticlePost(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return deleteArticle(id, userDetails);
     }
 }
