@@ -951,60 +951,66 @@ export async function sendChatMessage(history = [], userMessage = '', options = 
 
   // Option B: Google Gemini API (Flash-Lite first with thinkingBudget: 0 + real-time SSE streaming)
   if (GEMINI_API_KEY) {
-    const contents = [];
-    // Skip initial static greeting bubble and keep last 4 turns for minimal latency
-    const recentHistory = history.filter((m) => !m.isGreeting).slice(-4);
+    try {
+      const contents = [];
+      // Skip initial static greeting bubble and keep last 4 turns for minimal latency
+      const recentHistory = (Array.isArray(history) ? history : [])
+        .filter((m) => m && !m.isGreeting && typeof m.text === 'string' && m.text.trim())
+        .slice(-4);
 
-    recentHistory.forEach((msg) => {
-      const role = msg.sender === 'user' ? 'user' : 'model';
-      if (contents.length === 0 && role !== 'user') {
-        return;
-      }
-      if (contents.length > 0 && contents[contents.length - 1].role === role) {
-        contents[contents.length - 1].parts.push({ text: msg.text });
-        return;
-      }
-      contents.push({
-        role,
-        parts: [{ text: msg.text }],
-      });
-    });
-
-    if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
-      contents[contents.length - 1].parts.push({ text: userMessage });
-    } else {
-      contents.push({
-        role,
-        parts: [{ text: userMessage }],
-      });
-    }
-
-    for (const modelCfg of GEMINI_MODELS) {
-      try {
-        const payload = {
-          system_instruction: {
-            parts: [{ text: systemPrompt }],
-          },
-          contents,
-          generationConfig: {
-            temperature: 0.2,
-            topP: 0.85,
-            maxOutputTokens: intent.type === 'CASUAL_GREETING' ? 160 : 700,
-            ...(modelCfg.disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-          },
-        };
-
-        const reply = await streamGeminiResponse({
-          modelCfg,
-          payload,
-          onStreamChunk,
-        });
-        if (reply) {
-          return reply;
+      recentHistory.forEach((msg) => {
+        const msgRole = msg.sender === 'user' ? 'user' : 'model';
+        if (contents.length === 0 && msgRole !== 'user') {
+          return;
         }
-      } catch {
-        // Continue to next model or deterministic DB/KB fallback
+        if (contents.length > 0 && contents[contents.length - 1].role === msgRole) {
+          contents[contents.length - 1].parts.push({ text: msg.text });
+          return;
+        }
+        contents.push({
+          role: msgRole,
+          parts: [{ text: msg.text }],
+        });
+      });
+
+      if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
+        contents[contents.length - 1].parts.push({ text: userMessage });
+      } else {
+        contents.push({
+          role: 'user',
+          parts: [{ text: userMessage }],
+        });
       }
+
+      for (const modelCfg of GEMINI_MODELS) {
+        try {
+          const payload = {
+            system_instruction: {
+              parts: [{ text: systemPrompt }],
+            },
+            contents,
+            generationConfig: {
+              temperature: 0.2,
+              topP: 0.85,
+              maxOutputTokens: intent.type === 'CASUAL_GREETING' ? 160 : 700,
+              ...(modelCfg.disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            },
+          };
+
+          const reply = await streamGeminiResponse({
+            modelCfg,
+            payload,
+            onStreamChunk,
+          });
+          if (reply) {
+            return reply;
+          }
+        } catch {
+          // Continue to next model or deterministic DB/KB fallback
+        }
+      }
+    } catch (err) {
+      console.warn('Gemini execution error, falling back to grounded responder:', err?.message);
     }
   }
 

@@ -432,6 +432,7 @@ export default function ChatbotWidget() {
                     </div>
 
                     <div
+                      data-testid={msg.sender === 'bot' ? 'chatbot-bot-bubble' : 'chatbot-user-bubble'}
                       className={`max-w-[84%] rounded-xl px-3.5 py-2.5 text-xs shadow-2xs ${
                         msg.sender === 'user'
                           ? 'bg-primary-600 text-white rounded-tr-none'
