@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Headphones, Mail, Lock, User, Phone, Building, AlertCircle, ArrowRight, CheckCircle2, BadgeCheck } from 'lucide-react';
 import Input from '../components/common/Input';
 import Button from '../components/common/Button';
+import BrandLogo from '../components/common/BrandLogo';
 import { authApi } from '../api/authApi';
 import { useUserStore } from '../store/userStore';
 
@@ -151,11 +152,11 @@ export default function RegisterPage() {
       <div className="max-w-lg w-full">
         {/* Brand Header */}
         <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-primary-600 text-white shadow-lg mb-2">
-            <Headphones className="w-6 h-6" />
-          </div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">HelpDesk Enterprise</h1>
-          <p className="text-xs text-slate-500">Cổng đăng ký tài khoản cán bộ, nhân viên nội bộ</p>
+          <BrandLogo
+            size="lg"
+            centered
+            subtitle="Cổng đăng ký tài khoản cán bộ, nhân viên nội bộ"
+          />
         </div>
 
         {/* Card Form */}

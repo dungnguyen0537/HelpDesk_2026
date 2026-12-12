@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Headphones, Mail, Lock, AlertCircle, ArrowRight, ShieldCheck, UserCheck, KeyRound, ChevronDown } from 'lucide-react';
 import Input from '../components/common/Input';
 import Button from '../components/common/Button';
+import BrandLogo from '../components/common/BrandLogo';
 import { useAuthStore } from '../store/authStore';
 import { useUserStore } from '../store/userStore';
 import { authApi } from '../api/authApi';
@@ -116,11 +117,11 @@ export default function LoginPage() {
       <div className="max-w-md w-full">
         {/* Brand Header */}
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-primary-600 text-white shadow-lg mb-3">
-            <Headphones className="w-7 h-7" />
-          </div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">HelpDesk Enterprise</h1>
-          <p className="text-sm text-slate-500 mt-1">Hệ thống Tiếp nhận & Giải quyết Sự cố Kỹ thuật</p>
+          <BrandLogo
+            size="xl"
+            centered
+            subtitle="Hệ thống Tiếp nhận & Giải quyết Sự cố Kỹ thuật"
+          />
         </div>
 
         {/* Card Form */}

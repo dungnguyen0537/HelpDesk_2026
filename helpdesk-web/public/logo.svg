@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="hdLogoBg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="52%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="hdLogoSheen" x1="12" y1="8" x2="46" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#hdLogoBg)"/>
+  <rect x="4" y="4" width="56" height="56" rx="15" stroke="url(#hdLogoSheen)" stroke-width="2"/>
+  <path d="M16 31C16 21.6112 23.1634 14 32 14C40.8366 14 48 21.6112 48 31" stroke="#BAE6FD" stroke-width="3.6" stroke-linecap="round"/>
+  <rect x="19" y="25" width="6.5" height="22" rx="3.25" fill="#FFFFFF"/>
+  <rect x="38.5" y="25" width="6.5" height="22" rx="3.25" fill="#FFFFFF"/>
+  <rect x="22" y="33" width="20" height="6" rx="3" fill="#FFFFFF"/>
+  <rect x="12.5" y="28" width="4.5" height="11" rx="2.25" fill="#7DD3FC"/>
+  <rect x="47" y="28" width="4.5" height="11" rx="2.25" fill="#7DD3FC"/>
+  <path d="M48 38.5C48 44.5 43.2 48.5 36.5 48.5" stroke="#BAE6FD" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="34" cy="48.5" r="4" fill="#10B981" stroke="#0F172A" stroke-width="1.5"/>
+</svg>

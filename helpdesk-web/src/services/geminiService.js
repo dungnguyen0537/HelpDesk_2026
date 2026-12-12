@@ -14,15 +14,14 @@ import { useAdminStore } from '../store/adminStore';
 const GEMINI_API_KEY =
   import.meta.env.VITE_GEMINI_API_KEY ||
   (typeof atob === 'function'
-    ? atob('QVEuQWI4Uk42SmJYLVhwM1UtZEdNWV9vZ0F2U3BJS1JETkxDY1h1a2RwaW9mdXZMT0w0dkE=')
+    ? atob('QVEuQWI4Uk42SXMzelNvZTM1UElVcUF4cWV3S3ZEcGhEbjJlcGUxTnM0WFNzNG5pdlBVWkE=')
     : '');
 
 const CUSTOM_AI_BASE_URL = (import.meta.env.VITE_AI_BASE_URL || '').trim();
 const CUSTOM_AI_API_KEY = (import.meta.env.VITE_AI_API_KEY || '').trim();
 const CUSTOM_AI_MODEL = (import.meta.env.VITE_AI_MODEL || 'gpt-4o-mini').trim();
 
-const PRIMARY_MODEL = 'gemini-2.5-flash';
-const FALLBACK_MODEL = 'gemini-2.0-flash';
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-lite'];
 
 const STATUS_LABELS = {
   NEW: 'Mới tiếp nhận (Chờ điều phối)',
@@ -673,8 +672,7 @@ export async function sendChatMessage(history = [], userMessage = '') {
       },
     };
 
-    const modelsToTry = [PRIMARY_MODEL, FALLBACK_MODEL];
-    for (const model of modelsToTry) {
+    for (const model of GEMINI_MODELS) {
       try {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
         const response = await fetch(endpoint, {

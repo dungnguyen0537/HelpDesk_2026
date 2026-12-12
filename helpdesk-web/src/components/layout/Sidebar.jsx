@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { useTicketStore } from '../../store/ticketStore';
+import BrandLogo from '../common/BrandLogo';
 
 export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -92,18 +93,15 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
       } ${collapsed ? 'md:w-20' : 'md:w-64'}`}
     >
       {/* Brand Header */}
-      <div className="h-16 flex items-center justify-between px-5 border-b border-slate-800 flex-shrink-0">
-        <div className="flex items-center space-x-3 overflow-hidden">
-          <div className="w-9 h-9 rounded-xl bg-primary-600 flex items-center justify-center text-white flex-shrink-0 shadow-xs">
-            <Headphones className="w-5 h-5" />
-          </div>
-          {(!collapsed || mobileOpen) && (
-            <div className="truncate">
-              <span className="font-bold text-base text-white tracking-wide block">HelpDesk</span>
-              <span className="text-[10px] text-slate-400 font-medium block">Enterprise Suite</span>
-            </div>
-          )}
-        </div>
+      <div className="h-16 flex items-center justify-between px-4 border-b border-slate-800 flex-shrink-0">
+        <BrandLogo
+          size="md"
+          theme="dark"
+          showText={!collapsed || mobileOpen}
+          badgeText="ITSM"
+          subtitle="Enterprise Suite"
+          className="overflow-hidden"
+        />
 
         {/* Mobile Close Button */}
         {mobileOpen ? (

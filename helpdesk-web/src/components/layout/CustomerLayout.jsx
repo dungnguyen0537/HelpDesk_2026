@@ -19,6 +19,7 @@ import { formatTimeAgo } from '../../utils/formatters';
 import { isBackendSession } from '../../api/axiosClient';
 import { authApi } from '../../api/authApi';
 import ChatbotWidget from '../chat/ChatbotWidget';
+import BrandLogo from '../common/BrandLogo';
 
 export default function CustomerLayout() {
   const { user, logout } = useAuthStore();
@@ -127,16 +128,13 @@ export default function CustomerLayout() {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between">
           {/* Logo & Portal Identity */}
           <div className="flex items-center space-x-8">
-            <Link to="/portal" className="flex items-center space-x-2.5">
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-900 flex items-center justify-center text-white shadow-xs">
-                <Headphones className="w-4 h-4 sm:w-5 sm:h-5 text-primary-400" />
-              </div>
-              <div>
-                <span className="font-bold text-sm sm:text-base text-slate-900 tracking-tight block leading-tight">
-                  HelpDesk <span className="text-primary-600 font-extrabold text-xs sm:text-sm">PORTAL</span>
-                </span>
-                <span className="text-[10px] text-slate-500 leading-none hidden sm:block">Trung Tâm Hỗ Trợ Kỹ Thuật</span>
-              </div>
+            <Link to="/portal" className="flex items-center">
+              <BrandLogo
+                size="sm"
+                theme="light"
+                badgeText="PORTAL"
+                subtitle="Trung Tâm Hỗ Trợ Kỹ Thuật"
+              />
             </Link>
 
             {/* Desktop Nav Menu */}
