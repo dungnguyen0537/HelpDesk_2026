@@ -328,13 +328,13 @@ public class TicketServiceImpl implements TicketService {
                 });
             }
 
-            // If note provided, add comment
+            // If note provided, add formatted human-readable comment without raw status enum tags
             TicketComment savedStatusComment = null;
             if (StringUtils.hasText(request.getSolutionNote())) {
                 TicketComment comment = TicketComment.builder()
                         .ticket(ticket)
                         .user(currentUser)
-                        .content("[Cập nhật trạng thái sang " + newStatus.name() + "]: " + request.getSolutionNote())
+                        .content(formatStatusTransitionComment(newStatus, currentUser, request.getSolutionNote()))
                         .isInternal(false)
                         .build();
                 savedStatusComment = ticketCommentRepository.save(comment);
@@ -804,5 +804,62 @@ public class TicketServiceImpl implements TicketService {
             }
         }
         return prefix + System.currentTimeMillis() % 10000;
+    }
+
+    private String formatStatusTransitionComment(TicketStatus newStatus, User currentUser, String rawNote) {
+        String cleaned = rawNote == null ? "" : rawNote.trim();
+        cleaned = cleaned.replaceFirst("(?i)^\\[Cập nhật trạng thái sang [A-Z_]+\\]:\\s*", "").trim();
+        if (cleaned.isEmpty()) {
+            return "";
+        }
+
+        if (newStatus == TicketStatus.RESOLVED) {
+            if (cleaned.startsWith("Đã hỗ trợ xử lý thành công")) {
+                return cleaned;
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(?is)^Nguyên nhân:\\s*(.*?)\\s*(?:\\.\\s+|\\r?\\n+)Giải pháp:\\s*(.*)$")
+                    .matcher(cleaned);
+            if (m.matches()) {
+                return "Đã hỗ trợ xử lý thành công\nNguyên nhân: " + m.group(1).trim()
+                        + "\nGiải pháp: " + m.group(2).trim();
+            }
+            return "Đã hỗ trợ xử lý thành công\n" + cleaned;
+        }
+
+        if (newStatus == TicketStatus.CLOSED) {
+            if (cleaned.startsWith("Người dùng đã đóng ticket")) {
+                return cleaned;
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(?is)^Đánh giá\\s*:?\\s*([0-9]+/5\\s*sao)\\s*(?:[:\\-—]\\s*(.*))?$")
+                    .matcher(cleaned);
+            if (m.matches()) {
+                String score = m.group(1).trim();
+                String feedback = m.group(2) != null ? m.group(2).trim() : "";
+                return feedback.isEmpty()
+                        ? "Người dùng đã đóng ticket\nĐánh giá: " + score
+                        : "Người dùng đã đóng ticket\nĐánh giá: " + score + " — " + feedback;
+            }
+            return "Người dùng đã đóng ticket\n" + cleaned;
+        }
+
+        if (newStatus == TicketStatus.CANCELLED) {
+            if (cleaned.startsWith("Người dùng đã hủy ticket")) {
+                return cleaned;
+            }
+            String body = cleaned.replaceFirst("(?i)^Lý do:\\s*", "").trim();
+            return "Người dùng đã hủy ticket\nLý do: " + body;
+        }
+
+        if (newStatus == TicketStatus.IN_PROGRESS && currentUser != null && currentUser.getRole() == UserRole.CUSTOMER) {
+            if (cleaned.startsWith("Người dùng đã mở lại ticket")) {
+                return cleaned;
+            }
+            String body = cleaned.replaceFirst("(?i)^Mở lại phiếu:\\s*", "").replaceFirst("(?i)^Lý do:\\s*", "").trim();
+            return "Người dùng đã mở lại ticket\nLý do: " + body;
+        }
+
+        return cleaned;
     }
 }

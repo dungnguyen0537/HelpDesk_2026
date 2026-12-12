@@ -4,6 +4,7 @@ import { useAdminStore } from './adminStore';
 import { ticketApi } from '../api/ticketApi';
 import { isBackendSession } from '../api/axiosClient';
 import { publishCrossTabTicketEvent } from '../services/ticketRealtimeClient';
+import { formatTicketCommentContent } from '../utils/formatters';
 
 // 8 Realistic Seed Tickets for HelpDesk Management System
 export const initialTickets = [
@@ -481,7 +482,7 @@ const mapBackendCommentToUi = (c) => ({
     ? new Date(c.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
     : new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
   createdAt: c.createdAt || new Date().toISOString(),
-  content: c.content,
+  content: formatTicketCommentContent(c.content),
   isInternal: Boolean(c.isInternal),
   isOptimistic: false,
 });
@@ -1261,14 +1262,19 @@ export const useTicketStore = create(
         });
 
         if (target?.backendId && isBackendSession()) {
+          const cancelNote = [
+            'Người dùng đã hủy ticket',
+            `Lý do: ${(reason || 'Người dùng hủy phiếu').trim()}`,
+          ].join('\n');
           return enqueueTicketBackendMutation(target, async () => {
             try {
               const res = await ticketApi.updateTicketStatus(
                 target.backendId,
                 'CANCELLED',
-                reason || 'Người dùng hủy phiếu'
+                cancelNote
               );
               const mapped = reconcileAuthoritativeTicket(ticketId, res);
+              await get().fetchTicketComments(ticketId);
               return { ok: true, ticket: mapped };
             } catch (err) {
               await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);
@@ -1628,11 +1634,16 @@ export const useTicketStore = create(
         });
 
         if (target?.backendId && isBackendSession()) {
-          const note = `Nguyên nhân: ${resolutionReason || 'Đã kiểm tra'}. Giải pháp: ${solutionText || 'Đã khắc phục'}`;
+          const note = [
+            'Đã hỗ trợ xử lý thành công',
+            `Nguyên nhân: ${(resolutionReason || 'Đã kiểm tra').trim()}`,
+            `Giải pháp: ${(solutionText || 'Đã khắc phục').trim()}`,
+          ].join('\n');
           return enqueueTicketBackendMutation(target, async () => {
             try {
               const res = await ticketApi.updateTicketStatus(target.backendId, 'RESOLVED', note);
               const mapped = reconcileAuthoritativeTicket(ticketId, res);
+              await get().fetchTicketComments(ticketId);
               return { ok: true, ticket: mapped };
             } catch (err) {
               await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);
@@ -1713,14 +1724,19 @@ export const useTicketStore = create(
         });
 
         if (target?.backendId && isBackendSession()) {
+          const reopenNote = [
+            'Người dùng đã mở lại ticket',
+            `Lý do: ${(reason || 'Cần kiểm tra bổ sung').trim()}`,
+          ].join('\n');
           return enqueueTicketBackendMutation(target, async () => {
             try {
               const res = await ticketApi.updateTicketStatus(
                 target.backendId,
                 'IN_PROGRESS',
-                `Mở lại phiếu: ${reason || ''}`
+                reopenNote
               );
               let mapped = reconcileAuthoritativeTicket(ticketId, res);
+              await get().fetchTicketComments(ticketId);
               if (willEscalate) {
                 try {
                   const savedUser = JSON.parse(localStorage.getItem('helpdesk_user') || 'null');
@@ -1791,14 +1807,19 @@ export const useTicketStore = create(
         });
 
         if (target?.backendId && isBackendSession()) {
+          const closeNote = [
+            'Người dùng đã đóng ticket',
+            `Đánh giá: ${rating}/5 sao — ${(feedback || 'Hài lòng').trim()}`,
+          ].join('\n');
           return enqueueTicketBackendMutation(target, async () => {
             try {
               const res = await ticketApi.updateTicketStatus(
                 target.backendId,
                 'CLOSED',
-                `Đánh giá ${rating}/5 sao: ${feedback || 'Hài lòng'}`
+                closeNote
               );
               const mapped = reconcileAuthoritativeTicket(ticketId, res);
+              await get().fetchTicketComments(ticketId);
               return { ok: true, ticket: mapped };
             } catch (err) {
               await rollbackTicketFromServerOrSnapshot(ticketId, target.backendId, snapshot);

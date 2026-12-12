@@ -33,7 +33,7 @@ import { useKnowledgeStore } from '../store/knowledgeStore';
 import { ticketApi } from '../api/ticketApi';
 import { isBackendSession } from '../api/axiosClient';
 import { TICKET_STATUS, TICKET_PRIORITY } from '../utils/constants';
-import { formatDate, formatCommentTimestamp } from '../utils/formatters';
+import { formatDate, formatCommentTimestamp, formatTicketCommentContent } from '../utils/formatters';
 import { connectTicketRealtime } from '../services/ticketRealtimeClient';
 
 const CHAT_ROLE_META = {
@@ -1369,7 +1369,7 @@ export default function TicketDetailPage() {
                         {/* Zalo / Messenger Chat Bubble */}
                         <div className={`px-3.5 sm:px-4 py-2.5 ${bubbleClasses}`}>
                           <p className="text-xs sm:text-[13px] leading-relaxed whitespace-pre-line break-words">
-                            {cmt.content}
+                            {formatTicketCommentContent(cmt.content)}
                           </p>
 
                           {/* Comment Attachments (UC05 / FR05) */}

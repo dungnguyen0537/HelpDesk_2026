@@ -117,3 +117,71 @@ export function formatBytes(bytes, decimals = 1) {
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 }
+
+/**
+ * Normalizes system status-transition comment text so raw enum headers like
+ * "[Cập nhật trạng thái sang RESOLVED]: ..." or "[Cập nhật trạng thái sang CLOSED]: ..."
+ * are hidden and replaced with clean multi-line human-readable Vietnamese blocks.
+ */
+export function formatTicketCommentContent(rawContent = '') {
+  const text = String(rawContent ?? '').trim();
+  if (!text) return '';
+
+  // 1. Resolution comment (legacy or single-line)
+  const resolvedMatch = text.match(
+    /^(?:\[Cập nhật trạng thái sang RESOLVED\]:\s*)?(?:Đã hỗ trợ xử lý thành công\s*\r?\n)?Nguyên nhân:\s*([\s\S]*?)(?:\.\s+|\r?\n+)Giải pháp:\s*([\s\S]*)$/i
+  );
+  if (resolvedMatch && (/^\[Cập nhật trạng thái sang RESOLVED\]:/i.test(text) || /^Đã hỗ trợ xử lý thành công/i.test(text))) {
+    return [
+      'Đã hỗ trợ xử lý thành công',
+      `Nguyên nhân: ${resolvedMatch[1].trim()}`,
+      `Giải pháp: ${resolvedMatch[2].trim()}`,
+    ].join('\n');
+  }
+
+  if (/^\[Cập nhật trạng thái sang RESOLVED\]:/i.test(text)) {
+    const body = text.replace(/^\[Cập nhật trạng thái sang RESOLVED\]:\s*/i, '').trim();
+    return body ? `Đã hỗ trợ xử lý thành công\n${body}` : 'Đã hỗ trợ xử lý thành công';
+  }
+
+  // 2. Customer rating & close comment
+  const closedRatingMatch = text.match(
+    /^(?:\[Cập nhật trạng thái sang CLOSED\]:\s*)?(?:Người dùng đã đóng ticket\s*\r?\n)?Đánh giá\s*:?\s*(\d+\/5\s*sao)\s*(?:[:\-—]\s*([\s\S]*))?$/i
+  );
+  if (closedRatingMatch && (/^\[Cập nhật trạng thái sang CLOSED\]:/i.test(text) || /^Người dùng đã đóng ticket/i.test(text))) {
+    const scorePart = closedRatingMatch[1].trim();
+    const feedbackPart = (closedRatingMatch[2] || '').trim();
+    return [
+      'Người dùng đã đóng ticket',
+      feedbackPart ? `Đánh giá: ${scorePart} — ${feedbackPart}` : `Đánh giá: ${scorePart}`,
+    ].join('\n');
+  }
+
+  if (/^\[Cập nhật trạng thái sang CLOSED\]:/i.test(text)) {
+    const body = text.replace(/^\[Cập nhật trạng thái sang CLOSED\]:\s*/i, '').trim();
+    return body ? `Người dùng đã đóng ticket\n${body}` : 'Người dùng đã đóng ticket';
+  }
+
+  // 3. Reopen / Cancel / Other legacy status tags
+  if (/^\[Cập nhật trạng thái sang IN_PROGRESS\]:/i.test(text)) {
+    const body = text
+      .replace(/^\[Cập nhật trạng thái sang IN_PROGRESS\]:\s*/i, '')
+      .replace(/^Mở lại phiếu:\s*/i, '')
+      .trim();
+    return body ? `Người dùng đã mở lại ticket\nLý do: ${body}` : 'Người dùng đã mở lại ticket';
+  }
+
+  if (/^\[Cập nhật trạng thái sang CANCELLED\]:/i.test(text)) {
+    const body = text
+      .replace(/^\[Cập nhật trạng thái sang CANCELLED\]:\s*/i, '')
+      .replace(/^Lý do:\s*/i, '')
+      .trim();
+    return body ? `Người dùng đã hủy ticket\nLý do: ${body}` : 'Người dùng đã hủy ticket';
+  }
+
+  if (/^\[Cập nhật trạng thái sang [A-Z_]+\]:/i.test(text)) {
+    return text.replace(/^\[Cập nhật trạng thái sang [A-Z_]+\]:\s*/i, '').trim();
+  }
+
+  return text;
+}

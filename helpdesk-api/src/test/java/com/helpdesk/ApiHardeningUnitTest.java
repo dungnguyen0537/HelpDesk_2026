@@ -709,6 +709,63 @@ class ApiHardeningUnitTest {
             verify(custWs, times(1)).sendMessage(any(TextMessage.class));
             verify(adminWs, times(2)).sendMessage(any(TextMessage.class));
         }
+
+        @Test
+        void updateStatus_formatsResolvedAndClosedCommentsMultilineWithoutRawStatusPrefix() {
+            User customer = User.builder().id(10L).username("nvd").fullName("Hi NV").role(UserRole.CUSTOMER).isActive(true).build();
+            User admin = User.builder().id(1L).username("admin").fullName("Quản trị viên Hệ thống").role(UserRole.ADMIN).isActive(true).build();
+
+            Ticket ticket = Ticket.builder()
+                    .id(4L)
+                    .ticketNumber("TIK-20261212-8722")
+                    .title("ok")
+                    .description("test")
+                    .status(TicketStatus.IN_PROGRESS)
+                    .creator(customer)
+                    .assignee(admin)
+                    .createdAt(OffsetDateTime.now().minusMinutes(10))
+                    .build();
+
+            when(ticketRepository.findById(4L)).thenReturn(Optional.of(ticket));
+            when(userRepository.findByUsername("admin")).thenReturn(Optional.of(admin));
+            when(userRepository.findByUsername("nvd")).thenReturn(Optional.of(customer));
+            when(ticketRepository.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(ticketCommentRepository.save(any(TicketComment.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            ticketService.updateStatus(
+                    4L,
+                    UpdateTicketStatusRequest.builder()
+                            .status(TicketStatus.RESOLVED)
+                            .solutionNote("Nguyên nhân: hi. Giải pháp: done")
+                            .build(),
+                    "admin"
+            );
+
+            ticketService.updateStatus(
+                    4L,
+                    UpdateTicketStatusRequest.builder()
+                            .status(TicketStatus.CLOSED)
+                            .solutionNote("Đánh giá 5/5 sao: Hài lòng")
+                            .build(),
+                    "nvd"
+            );
+
+            ArgumentCaptor<TicketComment> cmtCaptor = ArgumentCaptor.forClass(TicketComment.class);
+            verify(ticketCommentRepository, times(2)).save(cmtCaptor.capture());
+            List<TicketComment> savedComments = cmtCaptor.getAllValues();
+
+            assertEquals(
+                    "Đã hỗ trợ xử lý thành công\nNguyên nhân: hi\nGiải pháp: done",
+                    savedComments.get(0).getContent()
+            );
+            assertFalse(savedComments.get(0).getContent().contains("[Cập nhật trạng thái"));
+
+            assertEquals(
+                    "Người dùng đã đóng ticket\nĐánh giá: 5/5 sao — Hài lòng",
+                    savedComments.get(1).getContent()
+            );
+            assertFalse(savedComments.get(1).getContent().contains("[Cập nhật trạng thái"));
+        }
     }
 
     @Nested
