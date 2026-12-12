@@ -33,7 +33,31 @@ import { useKnowledgeStore } from '../store/knowledgeStore';
 import { ticketApi } from '../api/ticketApi';
 import { isBackendSession } from '../api/axiosClient';
 import { TICKET_STATUS, TICKET_PRIORITY } from '../utils/constants';
-import { formatDate } from '../utils/formatters';
+import { formatDate, formatCommentTimestamp } from '../utils/formatters';
+import { connectTicketRealtime } from '../services/ticketRealtimeClient';
+
+const CHAT_ROLE_META = {
+  ADMIN: {
+    label: 'Quản trị viên · ADMIN',
+    badgeLight: 'bg-rose-50 text-rose-700 border-rose-200',
+    avatarCls: 'bg-rose-600 text-white',
+  },
+  MANAGER: {
+    label: 'Quản lý · MANAGER',
+    badgeLight: 'bg-purple-50 text-purple-700 border-purple-200',
+    avatarCls: 'bg-purple-600 text-white',
+  },
+  AGENT: {
+    label: 'Kỹ thuật viên · AGENT',
+    badgeLight: 'bg-sky-50 text-sky-700 border-sky-200',
+    avatarCls: 'bg-sky-600 text-white',
+  },
+  CUSTOMER: {
+    label: 'Nhân viên · CUSTOMER',
+    badgeLight: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    avatarCls: 'bg-emerald-600 text-white',
+  },
+};
 
 const LIFECYCLE_STEPS = [
   { key: 'NEW', label: 'Mới tiếp nhận', subtitle: 'Khởi tạo yêu cầu' },
@@ -82,6 +106,8 @@ export default function TicketDetailPage() {
     isSyncing,
     fetchTickets,
     fetchTicketComments,
+    syncSingleTicketRealtime,
+    applyRealtimeEvent,
     updateTicketStatus,
     updateTicketPriority,
     assignTicket,
@@ -102,8 +128,10 @@ export default function TicketDetailPage() {
   const { categories: kbCategories, addArticle: addKbArticle } = useKnowledgeStore();
 
   const isStaff = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'AGENT';
+  const isDispatcher = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
   const [backendAgents, setBackendAgents] = useState([]);
+  const [clockNow, setClockNow] = useState(() => Date.now());
 
   useEffect(() => {
     if (isStaff && isBackendSession()) {
@@ -144,6 +172,11 @@ export default function TicketDetailPage() {
   const [commentAttachments, setCommentAttachments] = useState([]);
   const [commentFileError, setCommentFileError] = useState('');
   const commentFileInputRef = useRef(null);
+  const assigneeSelectRef = useRef(null);
+  const conversationFeedRef = useRef(null);
+  const prevCommentCountRef = useRef(0);
+  const [assigneeWarning, setAssigneeWarning] = useState('');
+  const [realtimeChannelState, setRealtimeChannelState] = useState('LOCAL');
 
   const [previewModal, setPreviewModal] = useState(null); // { url, name }
   const [showResolveModal, setShowResolveModal] = useState(false);
@@ -180,6 +213,88 @@ export default function TicketDetailPage() {
 
   // Find ticket from store by ticketNumber/id OR numeric backendId
   const ticket = tickets.find((t) => t.id === id || (t.backendId && String(t.backendId) === String(id)));
+  const isTicketClosedOrDone = ticket?.status === 'CLOSED' || ticket?.status === 'CANCELLED';
+  const hasAssignee = Boolean((ticket?.assignee || ticket?.assignedTo || '').trim());
+
+  useEffect(() => {
+    if (hasAssignee) {
+      setAssigneeWarning('');
+    }
+  }, [hasAssignee, id]);
+
+  // Live 1-minute clock & comment refresh while ticket is open; stops automatically once ticket is CLOSED/CANCELLED
+  useEffect(() => {
+    if (!ticket || isTicketClosedOrDone) return undefined;
+
+    const refreshActiveTicket = () => {
+      setClockNow(Date.now());
+      if (isBackendSession()) {
+        syncSingleTicketRealtime(ticket.id);
+      }
+    };
+
+    const intervalId = setInterval(refreshActiveTicket, 60000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshActiveTicket();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [id, ticket?.id, isTicketClosedOrDone, syncSingleTicketRealtime]);
+
+  // Instant Realtime Chat Subscription (WebSocket + SSE + BroadcastChannel) while ticket is open
+  useEffect(() => {
+    if (!ticket || isTicketClosedOrDone) {
+      setRealtimeChannelState('CLOSED');
+      return undefined;
+    }
+
+    const connection = connectTicketRealtime({
+      ticketId: ticket.id,
+      backendId: ticket.backendId,
+      onEvent: (event) => {
+        applyRealtimeEvent(ticket.id, event);
+        setClockNow(Date.now());
+      },
+      onSyncFallback: () => {
+        syncSingleTicketRealtime(ticket.id);
+      },
+      onConnectionState: (mode) => {
+        setRealtimeChannelState(mode);
+      },
+    });
+
+    return () => {
+      connection.disconnect();
+    };
+  }, [ticket?.id, ticket?.backendId, isTicketClosedOrDone, applyRealtimeEvent, syncSingleTicketRealtime]);
+
+  const currentVisibleCommentCount = (ticket?.comments || []).filter((cmt) => {
+    if (!isStaff) return !cmt.isInternal;
+    if (activeCommentTab === 'INTERNAL') return true;
+    return !cmt.isInternal;
+  }).length;
+
+  useEffect(() => {
+    prevCommentCountRef.current = 0;
+  }, [id, activeCommentTab]);
+
+  // Smoothly scroll conversation feed to newest message when sent or received in realtime
+  useEffect(() => {
+    const el = conversationFeedRef.current;
+    if (!el) return;
+    if (prevCommentCountRef.current === 0 && currentVisibleCommentCount > 0) {
+      el.scrollTop = el.scrollHeight;
+    } else if (currentVisibleCommentCount > prevCommentCountRef.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+    prevCommentCountRef.current = currentVisibleCommentCount;
+  }, [currentVisibleCommentCount, id, activeCommentTab]);
 
   // Enforce strict ownership check for CUSTOMER role (UC 2.6.3 Step 2.3)
   const isTicketOwner = (() => {
@@ -244,7 +359,29 @@ export default function TicketDetailPage() {
     color: 'text-slate-600 bg-slate-50 border-slate-200',
   };
 
+  const focusAssigneeControl = () => {
+    setAssigneeWarning('Bắt buộc phải phân công người phụ trách cho phiếu này trước khi Tiếp nhận xử lý.');
+    if (assigneeSelectRef.current) {
+      assigneeSelectRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      assigneeSelectRef.current.focus();
+    }
+  };
+
   const handleStatusChange = (newStatus) => {
+    const requiresAssignedPerson = [
+      'ASSIGNED',
+      'IN_PROGRESS',
+      'WAITING_USER',
+      'RESOLVED',
+      'CLOSED',
+    ].includes(newStatus);
+
+    if (requiresAssignedPerson && !hasAssignee) {
+      focusAssigneeControl();
+      return;
+    }
+
+    setAssigneeWarning('');
     if (newStatus === 'RESOLVED') {
       setShowResolveModal(true);
       return;
@@ -361,6 +498,8 @@ export default function TicketDetailPage() {
 
     addComment(ticket.id, {
       author: authorName,
+      authorId: user?.backendId || user?.id || null,
+      authorUsername: user?.username || '',
       role: authorRole,
       content: trimmed,
       isInternal: isStaff && activeCommentTab === 'INTERNAL',
@@ -527,13 +666,30 @@ export default function TicketDetailPage() {
             <>
               {ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED' && ticket.status !== 'CANCELLED' ? (
                 <>
+                  {!hasAssignee && (
+                    <button
+                      type="button"
+                      onClick={focusAssigneeControl}
+                      className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition-colors cursor-pointer"
+                      title="Bấm để chuyển đến mục chọn người phụ trách"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
+                      <span>Phân công người phụ trách trước khi tiếp nhận</span>
+                    </button>
+                  )}
+
                   {ticket.status !== 'WAITING_USER' ? (
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={!hasAssignee}
                       onClick={() => handleStatusChange('WAITING_USER')}
                       className="text-purple-700 hover:bg-purple-50 border-purple-300"
-                      title="Tạm dừng tính giờ SLA trong lúc đợi người dùng cung cấp thông tin"
+                      title={
+                        !hasAssignee
+                          ? 'Bắt buộc phân công người phụ trách trước khi thao tác trạng thái xử lý'
+                          : 'Tạm dừng tính giờ SLA trong lúc đợi người dùng cung cấp thông tin'
+                      }
                     >
                       <Clock className="w-4 h-4 mr-1 text-purple-600" />
                       Chờ người dùng (Dừng SLA)
@@ -542,6 +698,7 @@ export default function TicketDetailPage() {
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={!hasAssignee}
                       onClick={() => handleStatusChange('IN_PROGRESS')}
                       className="text-blue-700 hover:bg-blue-50 border-blue-300"
                     >
@@ -553,8 +710,14 @@ export default function TicketDetailPage() {
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={!hasAssignee}
                     onClick={() => handleStatusChange('RESOLVED')}
                     className="text-emerald-700 hover:bg-emerald-50 border-emerald-300"
+                    title={
+                      !hasAssignee
+                        ? 'Bắt buộc phân công người phụ trách trước khi đánh dấu giải quyết'
+                        : 'Ghi nhận nguyên nhân và giải pháp hoàn thành'
+                    }
                   >
                     <CheckCircle className="w-4 h-4 mr-1 text-emerald-600" />
                     Đánh dấu đã giải quyết
@@ -564,6 +727,7 @@ export default function TicketDetailPage() {
                 <Button
                   variant="outline"
                   size="sm"
+                  disabled={!hasAssignee}
                   onClick={() => handleStatusChange('IN_PROGRESS')}
                   className="text-amber-700 hover:bg-amber-50 border-amber-300"
                 >
@@ -589,7 +753,13 @@ export default function TicketDetailPage() {
                 <Button
                   variant="danger"
                   size="sm"
+                  disabled={!hasAssignee}
                   onClick={() => handleStatusChange('IN_PROGRESS')}
+                  title={
+                    !hasAssignee
+                      ? 'Bắt buộc phải phân công người phụ trách trước khi bấm Tiếp nhận xử lý'
+                      : 'Xác nhận bắt đầu tiếp nhận xử lý phiếu'
+                  }
                 >
                   <ShieldAlert className="w-4 h-4 mr-1" />
                   Tiếp nhận xử lý
@@ -905,141 +1075,295 @@ export default function TicketDetailPage() {
             )}
           </Card>
 
-          {/* Comment Stream */}
-          <Card bodyClassName="p-0">
-            {/* Tabs for comment mode */}
+          {/* Comment Stream — 2-Sided Zalo / Messenger Realtime Chat */}
+          <Card bodyClassName="p-0 overflow-hidden">
+            {/* Header & Tabs for comment mode */}
             {isStaff ? (
-              <div className="border-b border-slate-200 px-5 pt-3 flex space-x-4">
-                <button
-                  type="button"
-                  onClick={() => setActiveCommentTab('PUBLIC')}
-                  className={`pb-3 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                    activeCommentTab === 'PUBLIC'
-                      ? 'border-primary-600 text-primary-600'
-                      : 'border-transparent text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  Trao đổi công khai (Khách hàng thấy)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveCommentTab('INTERNAL')}
-                  className={`pb-3 text-xs font-semibold border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                    activeCommentTab === 'INTERNAL'
-                      ? 'border-amber-600 text-amber-600'
-                      : 'border-transparent text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  <Lock className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Ghi chú nội bộ (Chỉ Kỹ thuật)</span>
-                </button>
+              <div className="border-b border-slate-200 px-5 pt-3 bg-white flex flex-wrap items-center justify-between gap-2">
+                <div className="flex space-x-4">
+                  <button
+                    type="button"
+                    onClick={() => setActiveCommentTab('PUBLIC')}
+                    className={`pb-3 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                      activeCommentTab === 'PUBLIC'
+                        ? 'border-primary-600 text-primary-600'
+                        : 'border-transparent text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    Trao đổi công khai (Khách hàng thấy)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCommentTab('INTERNAL')}
+                    className={`pb-3 text-xs font-semibold border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer ${
+                      activeCommentTab === 'INTERNAL'
+                        ? 'border-amber-600 text-amber-600'
+                        : 'border-transparent text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Lock className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Ghi chú nội bộ (Chỉ Kỹ thuật)</span>
+                  </button>
+                </div>
+                <div className="pb-3 flex items-center space-x-2 text-[11px]">
+                  {isTicketClosedOrDone ? (
+                    <span className="text-slate-400">Đã chốt thời gian khi đóng phiếu</span>
+                  ) : (
+                    <>
+                      <span className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        <span>
+                          Realtime trực tuyến
+                          {realtimeChannelState === 'WS'
+                            ? ' (WS)'
+                            : realtimeChannelState === 'SSE'
+                            ? ' (Stream)'
+                            : ''}
+                        </span>
+                      </span>
+                      <span className="hidden sm:inline text-slate-400">
+                        · Tự động cập nhật mỗi 1 phút
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
             ) : (
-              <div className="border-b border-slate-200 px-5 py-3 flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-900">Nội Dung Trao Đổi & Phản Hồi</span>
-                <span className="text-[11px] text-slate-500">Trao đổi trực tiếp với kỹ thuật viên</span>
+              <div className="border-b border-slate-200 px-5 py-3 bg-white flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-bold text-slate-900 block">
+                    Nội Dung Trao Đổi & Phản Hồi
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    {isTicketClosedOrDone
+                      ? 'Phiếu đã hoàn tất — mốc thời gian đã chốt'
+                      : 'Tin nhắn hai chiều hiển thị tức thời • Tự động làm mới thời gian mỗi 1 phút'}
+                  </span>
+                </div>
+                {!isTicketClosedOrDone && (
+                  <span className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>Realtime trực tuyến</span>
+                  </span>
+                )}
               </div>
             )}
 
-            {/* Conversation Feed */}
-            <div className="p-5 space-y-4 max-h-[450px] overflow-y-auto">
+            {/* 2-Sided Zalo / Messenger Conversation Feed */}
+            <div
+              ref={conversationFeedRef}
+              className="px-4 sm:px-5 py-5 space-y-4 min-h-[260px] max-h-[480px] overflow-y-auto bg-slate-100/75"
+            >
               {visibleComments.length > 0 ? (
-                visibleComments.map((cmt) => (
-                  <div
-                    key={cmt.id}
-                    className={`p-3.5 rounded-xl border ${
-                      cmt.isInternal
-                        ? 'bg-amber-50/70 border-amber-200 text-amber-900'
-                        : 'bg-white border-slate-200 text-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center space-x-2">
-                        <div className="w-6 h-6 rounded-full bg-slate-200 flex items-center justify-center font-bold text-[10px] text-slate-700">
-                          {cmt.author ? cmt.author.charAt(0) : 'U'}
-                        </div>
-                        <span className="text-xs font-bold text-slate-900">{cmt.author}</span>
-                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 font-semibold">
-                          {cmt.role}
-                        </span>
-                        {cmt.isInternal && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-800 font-semibold flex items-center space-x-1">
-                            <Lock className="w-2.5 h-2.5 mr-0.5" />
-                            Nội bộ
+                visibleComments.map((cmt) => {
+                  const roleKey = CHAT_ROLE_META[cmt.role] ? cmt.role : 'AGENT';
+                  const roleMeta = CHAT_ROLE_META[roleKey];
+                  const isStaffAuthor =
+                    cmt.role === 'ADMIN' || cmt.role === 'MANAGER' || cmt.role === 'AGENT';
+
+                  const isOwnMessage = (() => {
+                    if (!user) return false;
+                    const curUsername = (user.username || '').trim().toLowerCase();
+                    const cmtUsername = (cmt.authorUsername || '').trim().toLowerCase();
+                    if (curUsername && cmtUsername) {
+                      return curUsername === cmtUsername;
+                    }
+                    if (
+                      cmt.authorId != null &&
+                      (user.backendId != null || user.id != null) &&
+                      (!isBackendSession() || ticket.backendId)
+                    ) {
+                      return String(cmt.authorId) === String(user.backendId ?? user.id);
+                    }
+                    const curName = (user.fullName || '').trim().toLowerCase();
+                    const cmtName = (cmt.author || '').trim().toLowerCase();
+                    return Boolean(curName && cmtName && curName === cmtName);
+                  })();
+
+                  // 2-sided separation:
+                  // - Customer viewer: Customer side on RIGHT, IT Support staff side on LEFT
+                  // - Staff viewer: IT Support staff side on RIGHT (own bubble vivid primary, colleague tinted), Customer side on LEFT
+                  const isRightSide = isStaff
+                    ? isStaffAuthor || isOwnMessage
+                    : !isStaffAuthor || isOwnMessage;
+
+                  const isPrimaryOwnBubble = isRightSide && isOwnMessage && !cmt.isInternal;
+
+                  const bubbleClasses = cmt.isInternal
+                    ? 'bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl rounded-tr-xs shadow-2xs'
+                    : isPrimaryOwnBubble
+                    ? 'bg-primary-600 text-white border border-primary-600 rounded-2xl rounded-tr-xs shadow-sm'
+                    : isRightSide
+                    ? 'bg-sky-50 border border-sky-200 text-slate-800 rounded-2xl rounded-tr-xs shadow-2xs'
+                    : 'bg-white border border-slate-200/95 text-slate-800 rounded-2xl rounded-tl-xs shadow-2xs';
+
+                  const initialChar = (cmt.author || 'U').trim().charAt(0).toUpperCase();
+
+                  return (
+                    <div
+                      key={cmt.id}
+                      data-chat-side={isRightSide ? 'right' : 'left'}
+                      data-chat-own={isOwnMessage ? 'true' : 'false'}
+                      className={`flex items-start gap-2.5 sm:gap-3 ${
+                        isRightSide ? 'flex-row-reverse' : 'flex-row'
+                      }`}
+                    >
+                      {/* Role-Colored Avatar */}
+                      <div
+                        className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center font-bold text-xs shadow-2xs flex-shrink-0 mt-0.5 ${roleMeta.avatarCls}`}
+                        title={`${cmt.author} (${roleMeta.label})`}
+                      >
+                        {initialChar}
+                      </div>
+
+                      {/* Message Column (Header + Bubble + Timestamp) */}
+                      <div
+                        className={`max-w-[85%] sm:max-w-[74%] flex flex-col ${
+                          isRightSide ? 'items-end' : 'items-start'
+                        }`}
+                      >
+                        {/* Sender Name, "Bạn" Tag, Role Badge & Internal Badge */}
+                        <div
+                          className={`flex flex-wrap items-center gap-1.5 mb-1 px-0.5 ${
+                            isRightSide ? 'flex-row-reverse' : 'flex-row'
+                          }`}
+                        >
+                          <span className="text-xs font-bold text-slate-800">{cmt.author}</span>
+                          {isOwnMessage && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-primary-100 text-primary-700 font-bold">
+                              Bạn
+                            </span>
+                          )}
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded-md border font-semibold ${roleMeta.badgeLight}`}
+                          >
+                            {roleMeta.label}
                           </span>
-                        )}
-                      </div>
-                      <span className="text-[10px] text-slate-400">{cmt.time}</span>
-                    </div>
-                    <p className="text-xs leading-relaxed whitespace-pre-line">{cmt.content}</p>
+                          {cmt.isInternal && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-200/90 text-amber-900 font-semibold inline-flex items-center">
+                              <Lock className="w-2.5 h-2.5 mr-0.5" />
+                              Nội bộ
+                            </span>
+                          )}
+                        </div>
 
-                    {/* Comment Attachments (UC05 / FR05) */}
-                    {Array.isArray(cmt.attachments) && cmt.attachments.length > 0 && (
-                      <div className="mt-3 pt-2.5 border-t border-slate-200/70 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {cmt.attachments.map((att, attIdx) => {
-                          const previewUrl = att.dataUrl || att.blobUrl || '';
-                          const isImg =
-                            att.isImage ||
-                            (previewUrl && previewUrl.startsWith('data:image')) ||
-                            (att.name && /\.(png|jpe?g|gif|webp|bmp)$/i.test(att.name));
-                          const downloadHref =
-                            previewUrl ||
-                            `data:text/plain;charset=utf-8,${encodeURIComponent(
-                              `Tệp đính kèm phản hồi: ${att.name}`
-                            )}`;
+                        {/* Zalo / Messenger Chat Bubble */}
+                        <div className={`px-3.5 sm:px-4 py-2.5 ${bubbleClasses}`}>
+                          <p className="text-xs sm:text-[13px] leading-relaxed whitespace-pre-line break-words">
+                            {cmt.content}
+                          </p>
 
-                          return (
+                          {/* Comment Attachments (UC05 / FR05) */}
+                          {Array.isArray(cmt.attachments) && cmt.attachments.length > 0 && (
                             <div
-                              key={`${cmt.id}-att-${attIdx}`}
-                              className="flex items-center space-x-2.5 p-2 rounded-xl border border-slate-200 bg-slate-50/80 hover:bg-white transition-colors text-xs"
+                              className={`mt-2.5 pt-2.5 border-t grid grid-cols-1 gap-2 ${
+                                isPrimaryOwnBubble ? 'border-white/20' : 'border-slate-200/75'
+                              }`}
                             >
-                              {isImg && previewUrl ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewModal({ url: previewUrl, name: att.name })}
-                                  className="relative w-11 h-11 rounded-lg overflow-hidden border border-slate-200 flex-shrink-0 group/cmtimg cursor-pointer"
-                                  title="Bấm để phóng to hình ảnh"
-                                >
-                                  <img
-                                    src={previewUrl}
-                                    alt={att.name}
-                                    className="w-full h-full object-cover group-hover/cmtimg:scale-105 transition-transform"
-                                  />
-                                  <span className="absolute inset-0 bg-slate-900/35 opacity-0 group-hover/cmtimg:opacity-100 flex items-center justify-center transition-opacity text-white">
-                                    <Eye className="w-3.5 h-3.5" />
-                                  </span>
-                                </button>
-                              ) : (
-                                <div className="w-11 h-11 rounded-lg bg-primary-100/70 text-primary-600 flex items-center justify-center flex-shrink-0">
-                                  <FileText className="w-4 h-4" />
-                                </div>
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <span className="font-semibold text-slate-800 block truncate" title={att.name}>
-                                  {att.name}
-                                </span>
-                                <div className="flex items-center space-x-2 mt-0.5">
-                                  <span className="text-[10px] text-slate-400">{att.size || 'Tệp đính kèm'}</span>
-                                  <a
-                                    href={downloadHref}
-                                    download={att.name}
-                                    className="text-[10px] text-primary-600 hover:underline font-semibold inline-flex items-center"
+                              {cmt.attachments.map((att, attIdx) => {
+                                const previewUrl = att.dataUrl || att.blobUrl || '';
+                                const isImg =
+                                  att.isImage ||
+                                  (previewUrl && previewUrl.startsWith('data:image')) ||
+                                  (att.name && /\.(png|jpe?g|gif|webp|bmp)$/i.test(att.name));
+                                const downloadHref =
+                                  previewUrl ||
+                                  `data:text/plain;charset=utf-8,${encodeURIComponent(
+                                    `Tệp đính kèm phản hồi: ${att.name}`
+                                  )}`;
+
+                                return (
+                                  <div
+                                    key={`${cmt.id}-att-${attIdx}`}
+                                    className={`flex items-center space-x-2.5 p-2 rounded-xl border transition-colors text-xs ${
+                                      isPrimaryOwnBubble
+                                        ? 'border-white/25 bg-white/15 hover:bg-white/20 text-white'
+                                        : 'border-slate-200 bg-slate-50/90 hover:bg-white text-slate-800'
+                                    }`}
                                   >
-                                    <Download className="w-2.5 h-2.5 mr-0.5" />
-                                    Tải về
-                                  </a>
-                                </div>
-                              </div>
+                                    {isImg && previewUrl ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setPreviewModal({ url: previewUrl, name: att.name })
+                                        }
+                                        className="relative w-11 h-11 rounded-lg overflow-hidden border border-slate-200/60 flex-shrink-0 group/cmtimg cursor-pointer"
+                                        title="Bấm để phóng to hình ảnh"
+                                      >
+                                        <img
+                                          src={previewUrl}
+                                          alt={att.name}
+                                          className="w-full h-full object-cover group-hover/cmtimg:scale-105 transition-transform"
+                                        />
+                                        <span className="absolute inset-0 bg-slate-900/35 opacity-0 group-hover/cmtimg:opacity-100 flex items-center justify-center transition-opacity text-white">
+                                          <Eye className="w-3.5 h-3.5" />
+                                        </span>
+                                      </button>
+                                    ) : (
+                                      <div
+                                        className={`w-11 h-11 rounded-lg flex items-center justify-center flex-shrink-0 ${
+                                          isPrimaryOwnBubble
+                                            ? 'bg-white/20 text-white'
+                                            : 'bg-primary-100/70 text-primary-600'
+                                        }`}
+                                      >
+                                        <FileText className="w-4 h-4" />
+                                      </div>
+                                    )}
+                                    <div className="min-w-0 flex-1">
+                                      <span
+                                        className={`font-semibold block truncate ${
+                                          isPrimaryOwnBubble ? 'text-white' : 'text-slate-800'
+                                        }`}
+                                        title={att.name}
+                                      >
+                                        {att.name}
+                                      </span>
+                                      <div className="flex items-center space-x-2 mt-0.5">
+                                        <span
+                                          className={`text-[10px] ${
+                                            isPrimaryOwnBubble
+                                              ? 'text-primary-100'
+                                              : 'text-slate-400'
+                                          }`}
+                                        >
+                                          {att.size || 'Tệp đính kèm'}
+                                        </span>
+                                        <a
+                                          href={downloadHref}
+                                          download={att.name}
+                                          className={`text-[10px] hover:underline font-semibold inline-flex items-center ${
+                                            isPrimaryOwnBubble
+                                              ? 'text-white'
+                                              : 'text-primary-600'
+                                          }`}
+                                        >
+                                          <Download className="w-2.5 h-2.5 mr-0.5" />
+                                          Tải về
+                                        </a>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
-                          );
-                        })}
+                          )}
+                        </div>
+
+                        {/* Timestamp Below Bubble */}
+                        <span
+                          className="text-[10px] text-slate-400 mt-1 px-1"
+                          title={cmt.createdAt ? formatDate(cmt.createdAt) : cmt.time || ''}
+                        >
+                          {formatCommentTimestamp(cmt, clockNow, isTicketClosedOrDone)}
+                        </span>
                       </div>
-                    )}
-                  </div>
-                ))
+                    </div>
+                  );
+                })
               ) : (
-                <div className="text-center py-6 text-slate-400 text-xs italic">
-                  Chưa có trao đổi nào. Hãy nhập nội dung bên dưới để gửi phản hồi đầu tiên.
+                <div className="text-center py-10 text-slate-400 text-xs italic">
+                  Chưa có trao đổi nào. Hãy nhập nội dung bên dưới để bắt đầu hội thoại trực tuyến.
                 </div>
               )}
             </div>
@@ -1077,12 +1401,17 @@ export default function TicketDetailPage() {
                     isStaff
                       ? activeCommentTab === 'INTERNAL'
                         ? 'Nhập ghi chú kỹ thuật bảo mật (chỉ nhân viên IT đọc được)...'
-                        : 'Gửi phản hồi cho khách hàng...'
-                      : 'Nhập nội dung phản hồi hoặc trả lời cho kỹ thuật viên...'
+                        : 'Nhập tin nhắn gửi cho người yêu cầu (Ctrl + Enter để gửi nhanh)...'
+                      : 'Nhập tin nhắn trao đổi với kỹ thuật viên (Ctrl + Enter để gửi nhanh)...'
                   }
                   value={commentText}
                   onChange={(e) => setCommentText(e.target.value)}
-                  className="w-full p-3 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      handleSendComment(e);
+                    }
+                  }}
+                  className="w-full p-3 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 bg-white"
                 />
 
                 {/* Comment Attachment Error */}
@@ -1176,22 +1505,49 @@ export default function TicketDetailPage() {
           {/* Metadata Card */}
           <Card title={isStaff ? 'Thông Tin Quản Trị' : 'Thông Tin Phiếu Yêu Cầu'}>
             <div className="space-y-3.5 text-xs">
+              {isStaff && assigneeWarning && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 flex items-start space-x-2 text-[11px] font-medium"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 flex-shrink-0 mt-0.5" />
+                  <span>{assigneeWarning}</span>
+                </div>
+              )}
+
               <div>
                 <label className="text-slate-500 block mb-1">Trạng thái phiếu:</label>
                 {isStaff ? (
-                  <select
-                    value={ticket.status}
-                    onChange={(e) => handleStatusChange(e.target.value)}
-                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                  >
-                    <option value="NEW">Mới tạo (NEW)</option>
-                    <option value="ASSIGNED">Đã gán (ASSIGNED)</option>
-                    <option value="IN_PROGRESS">Đang xử lý (IN_PROGRESS)</option>
-                    <option value="WAITING_USER">Chờ khách (WAITING_USER)</option>
-                    <option value="RESOLVED">Đã giải quyết (RESOLVED)</option>
-                    <option value="CLOSED">Đóng phiếu (CLOSED)</option>
-                    <option value="CANCELLED">Đã hủy (CANCELLED)</option>
-                  </select>
+                  <>
+                    <select
+                      value={ticket.status}
+                      onChange={(e) => handleStatusChange(e.target.value)}
+                      className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                    >
+                      <option value="NEW">Mới tạo (NEW)</option>
+                      <option value="ASSIGNED" disabled={!hasAssignee}>
+                        Đã gán (ASSIGNED){!hasAssignee ? ' — Cần phân công trước' : ''}
+                      </option>
+                      <option value="IN_PROGRESS" disabled={!hasAssignee}>
+                        Đang xử lý (IN_PROGRESS){!hasAssignee ? ' — Cần phân công trước' : ''}
+                      </option>
+                      <option value="WAITING_USER" disabled={!hasAssignee}>
+                        Chờ khách (WAITING_USER){!hasAssignee ? ' — Cần phân công trước' : ''}
+                      </option>
+                      <option value="RESOLVED" disabled={!hasAssignee}>
+                        Đã giải quyết (RESOLVED){!hasAssignee ? ' — Cần phân công trước' : ''}
+                      </option>
+                      <option value="CLOSED" disabled={!hasAssignee}>
+                        Đóng phiếu (CLOSED){!hasAssignee ? ' — Cần phân công trước' : ''}
+                      </option>
+                      <option value="CANCELLED">Đã hủy (CANCELLED)</option>
+                    </select>
+                    {!hasAssignee && !isTicketClosedOrDone && (
+                      <span className="text-[11px] text-amber-700 font-medium block mt-1">
+                        Cần chỉ định người phụ trách bên dưới để mở khóa tiếp nhận xử lý.
+                      </span>
+                    )}
+                  </>
                 ) : (
                   <div className="mt-1">
                     <span
@@ -1220,24 +1576,57 @@ export default function TicketDetailPage() {
               )}
 
               <div>
-                <label className="text-slate-500 block mb-1">Kỹ thuật viên phụ trách:</label>
-                {isStaff ? (
-                  <select
-                    value={ticket.assignee || ''}
-                    onChange={(e) => handleAssigneeChange(e.target.value)}
-                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500"
-                  >
-                    <option value="">-- Chưa phân công --</option>
-                    {dynamicTechnicians.map((tech) => (
-                      <option key={tech.value} value={tech.value}>
-                        {tech.label}
-                      </option>
-                    ))}
-                    {ticket.assignee &&
-                      !dynamicTechnicians.some((t) => t.value === ticket.assignee) && (
-                        <option value={ticket.assignee}>{ticket.assignee}</option>
-                      )}
-                  </select>
+                <label className="text-slate-500 block mb-1">
+                  Kỹ thuật viên phụ trách: {isStaff && !isTicketClosedOrDone && <span className="text-rose-500">*</span>}
+                </label>
+                {isDispatcher ? (
+                  <>
+                    <select
+                      ref={assigneeSelectRef}
+                      value={ticket.assignee || ''}
+                      onChange={(e) => handleAssigneeChange(e.target.value)}
+                      disabled={isTicketClosedOrDone}
+                      className={`w-full px-2.5 py-2 border rounded-lg font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500 disabled:bg-slate-100 disabled:text-slate-500 ${
+                        !hasAssignee && !isTicketClosedOrDone
+                          ? 'border-amber-400 bg-amber-50/40'
+                          : 'border-slate-300 bg-white'
+                      }`}
+                    >
+                      <option value="">-- Chưa phân công --</option>
+                      {dynamicTechnicians.map((tech) => (
+                        <option key={tech.value} value={tech.value}>
+                          {tech.label}
+                        </option>
+                      ))}
+                      {ticket.assignee &&
+                        !dynamicTechnicians.some((t) => t.value === ticket.assignee) && (
+                          <option value={ticket.assignee}>{ticket.assignee}</option>
+                        )}
+                    </select>
+                    {!hasAssignee && !isTicketClosedOrDone && (
+                      <span className="text-[11px] text-amber-700 font-medium block mt-1">
+                        Bước 1 bắt buộc: Chọn người phụ trách để bật nút Tiếp nhận xử lý.
+                      </span>
+                    )}
+                  </>
+                ) : isStaff ? (
+                  <div className="space-y-2 mt-1">
+                    <div className="font-semibold text-slate-800 text-xs">
+                      {ticket.assignedTo || ticket.assignee || 'Chưa phân công kỹ thuật viên'}
+                    </div>
+                    {!isTicketClosedOrDone && user?.fullName && ticket.assignee !== user.fullName && (
+                      <button
+                        ref={assigneeSelectRef}
+                        type="button"
+                        onClick={() =>
+                          assignTicket(ticket.id, user.fullName, user.backendId || user.id || null)
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-primary-50 text-primary-700 border border-primary-200 hover:bg-primary-100 transition-colors cursor-pointer"
+                      >
+                        Tự nhận phụ trách phiếu này
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <div className="font-semibold text-slate-800 text-xs mt-1">
                     {ticket.assignedTo || ticket.assignee || 'Đang chờ điều phối'}

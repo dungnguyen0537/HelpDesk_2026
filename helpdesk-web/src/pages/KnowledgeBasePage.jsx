@@ -41,6 +41,7 @@ export default function KnowledgeBasePage() {
     articles,
     categories,
     votedArticles,
+    syncFromBackend,
     addArticle,
     updateArticle,
     deleteArticle,
@@ -48,6 +49,10 @@ export default function KnowledgeBasePage() {
     incrementViews,
     resetToDefaults,
   } = useKnowledgeStore();
+
+  useEffect(() => {
+    syncFromBackend();
+  }, [syncFromBackend]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
@@ -799,7 +804,7 @@ export default function KnowledgeBasePage() {
                   required
                   placeholder="VD: Hướng dẫn cài đặt chứng thư số nội bộ trên trình duyệt Chrome"
                   value={newArticle.title}
-                  onChange={(e) => setNewArticle({ ...newArticle, title: e.target.value })}
+                  onChange={(e) => setNewArticle((prev) => ({ ...prev, title: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
                 />
               </div>
@@ -808,7 +813,7 @@ export default function KnowledgeBasePage() {
                 <label className="block text-xs font-bold text-slate-700 mb-1">Phân Nhóm Tri Thức</label>
                 <select
                   value={newArticle.category}
-                  onChange={(e) => setNewArticle({ ...newArticle, category: e.target.value })}
+                  onChange={(e) => setNewArticle((prev) => ({ ...prev, category: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
                 >
                   {categories.map((c) => (
@@ -825,7 +830,7 @@ export default function KnowledgeBasePage() {
                   type="text"
                   placeholder="Mô tả mục tiêu của hướng dẫn trong 1-2 câu..."
                   value={newArticle.summary}
-                  onChange={(e) => setNewArticle({ ...newArticle, summary: e.target.value })}
+                  onChange={(e) => setNewArticle((prev) => ({ ...prev, summary: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
                 />
               </div>
@@ -837,7 +842,7 @@ export default function KnowledgeBasePage() {
                   required
                   placeholder="### 1. Chuẩn bị&#10;### 2. Các bước thực hiện&#10;1. Bước 1:...&#10;2. Bước 2:..."
                   value={newArticle.content}
-                  onChange={(e) => setNewArticle({ ...newArticle, content: e.target.value })}
+                  onChange={(e) => setNewArticle((prev) => ({ ...prev, content: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 font-mono"
                 />
               </div>
@@ -877,7 +882,7 @@ export default function KnowledgeBasePage() {
                   type="text"
                   required
                   value={editingArticle.title}
-                  onChange={(e) => setEditingArticle({ ...editingArticle, title: e.target.value })}
+                  onChange={(e) => setEditingArticle((prev) => ({ ...prev, title: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
                 />
               </div>
@@ -886,7 +891,7 @@ export default function KnowledgeBasePage() {
                 <label className="block text-xs font-bold text-slate-700 mb-1">Phân Nhóm Tri Thức</label>
                 <select
                   value={editingArticle.category}
-                  onChange={(e) => setEditingArticle({ ...editingArticle, category: e.target.value })}
+                  onChange={(e) => setEditingArticle((prev) => ({ ...prev, category: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
                 >
                   {categories.map((c) => (
@@ -902,7 +907,7 @@ export default function KnowledgeBasePage() {
                 <input
                   type="text"
                   value={editingArticle.summary}
-                  onChange={(e) => setEditingArticle({ ...editingArticle, summary: e.target.value })}
+                  onChange={(e) => setEditingArticle((prev) => ({ ...prev, summary: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
                 />
               </div>
@@ -913,7 +918,7 @@ export default function KnowledgeBasePage() {
                   rows={7}
                   required
                   value={editingArticle.content}
-                  onChange={(e) => setEditingArticle({ ...editingArticle, content: e.target.value })}
+                  onChange={(e) => setEditingArticle((prev) => ({ ...prev, content: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 font-mono"
                 />
               </div>

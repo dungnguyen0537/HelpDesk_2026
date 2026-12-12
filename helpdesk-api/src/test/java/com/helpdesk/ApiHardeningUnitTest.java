@@ -1,28 +1,41 @@
 package com.helpdesk;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.helpdesk.config.SecurityConfig;
+import com.helpdesk.dto.chatbot.ChatbotContextResponse;
+import com.helpdesk.dto.chatbot.KnowledgeArticleDto;
+import com.helpdesk.dto.chatbot.KnowledgeArticleUpsertRequest;
 import com.helpdesk.dto.dashboard.DashboardStatisticsResponse;
+import com.helpdesk.dto.ticket.AssignTicketRequest;
 import com.helpdesk.dto.ticket.CreateTicketRequest;
+import com.helpdesk.dto.ticket.TicketCommentResponse;
 import com.helpdesk.dto.ticket.TicketResponse;
 import com.helpdesk.dto.ticket.UpdateTicketPriorityRequest;
 import com.helpdesk.dto.ticket.UpdateTicketStatusRequest;
+import com.helpdesk.dto.user.CreateUserRequest;
 import com.helpdesk.dto.user.UpdateUserRequest;
 import com.helpdesk.dto.user.UserResponse;
 import com.helpdesk.entity.Category;
 import com.helpdesk.entity.Department;
+import com.helpdesk.entity.KnowledgeBase;
 import com.helpdesk.entity.Priority;
 import com.helpdesk.entity.SlaPolicy;
 import com.helpdesk.entity.Ticket;
+import com.helpdesk.entity.TicketComment;
 import com.helpdesk.entity.TicketHistory;
 import com.helpdesk.entity.User;
+import com.helpdesk.enums.KnowledgeBaseStatus;
 import com.helpdesk.enums.TicketHistoryAction;
 import com.helpdesk.enums.TicketStatus;
 import com.helpdesk.enums.UserRole;
+import com.helpdesk.exception.BadRequestException;
 import com.helpdesk.exception.ConflictException;
 import com.helpdesk.exception.ForbiddenException;
 import com.helpdesk.repository.AgentProfileRepository;
 import com.helpdesk.repository.CategoryRepository;
 import com.helpdesk.repository.DepartmentRepository;
+import com.helpdesk.repository.KnowledgeBaseRepository;
 import com.helpdesk.repository.PriorityRepository;
 import com.helpdesk.repository.SlaPolicyRepository;
 import com.helpdesk.repository.TicketCommentRepository;
@@ -30,6 +43,8 @@ import com.helpdesk.repository.TicketHistoryRepository;
 import com.helpdesk.repository.TicketRepository;
 import com.helpdesk.repository.UserRepository;
 import com.helpdesk.security.JwtAuthenticationFilter;
+import com.helpdesk.service.TicketRealtimeService;
+import com.helpdesk.service.impl.ChatbotContextServiceImpl;
 import com.helpdesk.service.impl.DashboardServiceImpl;
 import com.helpdesk.service.impl.TicketServiceImpl;
 import com.helpdesk.service.impl.UserServiceImpl;
@@ -44,12 +59,21 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
 
 import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -84,6 +108,10 @@ class ApiHardeningUnitTest {
         @Mock
         private AgentProfileRepository agentProfileRepository;
         @Mock
+        private KnowledgeBaseRepository knowledgeBaseRepository;
+        @Mock
+        private TicketRealtimeService ticketRealtimeService;
+        @Mock
         private PasswordEncoder passwordEncoder;
 
         @InjectMocks
@@ -94,6 +122,9 @@ class ApiHardeningUnitTest {
 
         @InjectMocks
         private DashboardServiceImpl dashboardService;
+
+        @InjectMocks
+        private ChatbotContextServiceImpl chatbotContextService;
 
         @Test
         void updatePriority_recalculatesSlaAndLogsHistory_andRejectsCustomer() {
@@ -330,6 +361,353 @@ class ApiHardeningUnitTest {
             assertEquals(TicketHistoryAction.STATUS_CHANGED, savedHistories.get(0).getAction());
             assertEquals(TicketHistoryAction.ESCALATED, savedHistories.get(1).getAction());
             assertEquals("URGENT", savedHistories.get(1).getNewValue());
+        }
+
+        @Test
+        void roleHierarchy_agentCanSelfClaimOnly_whileManagerCanDispatchAndUnassign() {
+            User customer = User.builder().id(5L).username("customer").role(UserRole.CUSTOMER).isActive(true).build();
+            User agent1 = User.builder().id(3L).username("agent").fullName("Trần Văn Bình").role(UserRole.AGENT).isActive(true).build();
+            User agent2 = User.builder().id(4L).username("agent2").fullName("Lê Văn Cường").role(UserRole.AGENT).isActive(true).build();
+            User manager = User.builder().id(2L).username("manager").fullName("Lê Thị Cúc").role(UserRole.MANAGER).isActive(true).build();
+
+            Ticket ticket = Ticket.builder()
+                    .id(55L)
+                    .ticketNumber("TIK-20261211-5555")
+                    .title("Không kết nối được máy in tầng 2")
+                    .status(TicketStatus.NEW)
+                    .creator(customer)
+                    .build();
+
+            when(ticketRepository.findById(55L)).thenReturn(Optional.of(ticket));
+            when(userRepository.findByUsername("agent")).thenReturn(Optional.of(agent1));
+            when(userRepository.findByUsername("manager")).thenReturn(Optional.of(manager));
+
+            // Agent cannot assign to another agent or unassign
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(4L).build(), "agent")
+            );
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(null).build(), "agent")
+            );
+
+            // Agent CAN self-claim
+            when(userRepository.findById(3L)).thenReturn(Optional.of(agent1));
+            when(ticketRepository.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
+            TicketResponse selfClaimed = ticketService.assignTicket(
+                    55L,
+                    AssignTicketRequest.builder().assigneeId(3L).build(),
+                    "agent"
+            );
+            assertEquals(TicketStatus.ASSIGNED, selfClaimed.getStatus());
+            assertEquals(3L, selfClaimed.getAssignee().getId());
+
+            // Manager CAN reassign to agent2 and unassign
+            when(userRepository.findById(4L)).thenReturn(Optional.of(agent2));
+            TicketResponse reassigned = ticketService.assignTicket(
+                    55L,
+                    AssignTicketRequest.builder().assigneeId(4L).build(),
+                    "manager"
+            );
+            assertEquals(4L, reassigned.getAssignee().getId());
+
+            TicketResponse unassigned = ticketService.assignTicket(
+                    55L,
+                    AssignTicketRequest.builder().assigneeId(null).build(),
+                    "manager"
+            );
+            assertNull(unassigned.getAssignee());
+        }
+
+        @Test
+        void roleHierarchy_managerCanCreateAndApproveCustomerOrAgent_butBlockedFromAdminEscalation() {
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken(
+                            "manager",
+                            "N/A",
+                            List.of(new SimpleGrantedAuthority("ROLE_MANAGER"))
+                    )
+            );
+            try {
+                // Manager blocked from creating ADMIN or MANAGER
+                assertThrows(ForbiddenException.class, () ->
+                        userService.createUser(CreateUserRequest.builder()
+                                .username("rogue_admin")
+                                .email("rogue@doanhnghiep.vn")
+                                .password("password123")
+                                .fullName("Rogue Admin")
+                                .role(UserRole.ADMIN)
+                                .build())
+                );
+
+                // Manager allowed to create AGENT
+                when(userRepository.findByUsernameIgnoreCase("new_agent")).thenReturn(Optional.empty());
+                when(userRepository.findByEmailIgnoreCase("new.agent@doanhnghiep.vn")).thenReturn(Optional.empty());
+                when(passwordEncoder.encode("password123")).thenReturn("hashed");
+                when(userRepository.save(any(User.class))).thenAnswer(inv -> {
+                    User u = inv.getArgument(0);
+                    u.setId(77L);
+                    return u;
+                });
+
+                UserResponse createdAgent = userService.createUser(CreateUserRequest.builder()
+                        .username("new_agent")
+                        .email("new.agent@doanhnghiep.vn")
+                        .password("password123")
+                        .fullName("Kỹ Thuật Mới")
+                        .role(UserRole.AGENT)
+                        .build());
+                assertEquals(UserRole.AGENT, createdAgent.getRole());
+
+                // Manager blocked from editing an ADMIN account
+                User adminTarget = User.builder().id(1L).username("admin").role(UserRole.ADMIN).isActive(true).build();
+                when(userRepository.findById(1L)).thenReturn(Optional.of(adminTarget));
+                assertThrows(ForbiddenException.class, () ->
+                        userService.updateUser(1L, UpdateUserRequest.builder().isActive(false).build())
+                );
+
+                // Manager allowed to approve pending CUSTOMER, but blocked from promoting to ADMIN
+                User pendingCust = User.builder().id(88L).username("pending_emp").role(UserRole.CUSTOMER).isActive(false).build();
+                when(userRepository.findById(88L)).thenReturn(Optional.of(pendingCust));
+                assertThrows(ForbiddenException.class, () ->
+                        userService.updateUser(88L, UpdateUserRequest.builder().role(UserRole.ADMIN).build())
+                );
+
+                UserResponse approved = userService.updateUser(88L, UpdateUserRequest.builder().isActive(true).build());
+                assertTrue(approved.getIsActive());
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        }
+
+        @Test
+        void chatbotLiveContext_enforcesStrictCustomerRbacAndRanksKnowledgeBase() {
+            User customer = User.builder().id(5L).username("customer").fullName("Nguyễn Thu Trang").role(UserRole.CUSTOMER).isActive(true).build();
+            User agent = User.builder().id(3L).username("agent").fullName("Trần Văn Bình").role(UserRole.AGENT).isActive(true).build();
+            Category netCat = Category.builder().id(3L).code("NETWORK_VPN").name("Mạng & VPN").build();
+            Priority high = Priority.builder().id(3L).code("HIGH").name("Cao").build();
+
+            Ticket myTicket = Ticket.builder()
+                    .id(101L)
+                    .ticketNumber("TIK-20261211-0101")
+                    .title("Không kết nối được VPN FortiClient")
+                    .status(TicketStatus.IN_PROGRESS)
+                    .creator(customer)
+                    .assignee(agent)
+                    .category(netCat)
+                    .priority(high)
+                    .build();
+
+            KnowledgeBase vpnKb = KnowledgeBase.builder()
+                    .id(1L)
+                    .title("Hướng dẫn cài đặt VPN FortiClient từ xa")
+                    .slug("huong-dan-vpn-forticlient")
+                    .category(netCat)
+                    .author(agent)
+                    .content("Cấu hình Remote Gateway vpn.dshinee.site port 443")
+                    .status(KnowledgeBaseStatus.PUBLISHED)
+                    .viewCount(50)
+                    .usefulCount(12)
+                    .build();
+
+            when(userRepository.findByUsername("customer")).thenReturn(Optional.of(customer));
+            when(userRepository.findByUsername("agent")).thenReturn(Optional.of(agent));
+            when(ticketRepository.findByCreatorId(eq(5L), any(Pageable.class)))
+                    .thenReturn(new PageImpl<>(List.of(myTicket)));
+            when(ticketCommentRepository.findByTicketIdAndIsInternalFalseOrderByCreatedAtAsc(101L))
+                    .thenReturn(List.of(TicketComment.builder()
+                            .id(1L)
+                            .ticket(myTicket)
+                            .user(agent)
+                            .content("Đã kiểm tra chứng chỉ SSL VPN")
+                            .isInternal(false)
+                            .build()));
+            when(knowledgeBaseRepository.findByStatusOrderByUsefulCountDescViewCountDesc(KnowledgeBaseStatus.PUBLISHED))
+                    .thenReturn(List.of(vpnKb));
+
+            ChatbotContextResponse custCtx = chatbotContextService.getLiveContext("customer", "VPN FortiClient");
+            assertEquals("CUSTOMER", custCtx.getCurrentRole());
+            assertEquals(1L, custCtx.getTotalScopedTickets());
+            assertEquals(0L, custCtx.getUnassignedNewTickets());
+            assertEquals(1, custCtx.getRecentTickets().size());
+            assertTrue(custCtx.getRecentTickets().get(0).getLatestPublicReply().contains("Đã kiểm tra chứng chỉ SSL VPN"));
+            assertEquals(1, custCtx.getKnowledgeArticles().size());
+            assertEquals("huong-dan-vpn-forticlient", custCtx.getKnowledgeArticles().get(0).getSlug());
+
+            // Customer cannot create KB articles; Agent can
+            assertThrows(ForbiddenException.class, () ->
+                    chatbotContextService.createArticle(
+                            KnowledgeArticleUpsertRequest.builder().title("Test").content("Nội dung").build(),
+                            "customer"
+                    )
+            );
+
+            when(categoryRepository.findByCode("NETWORK_VPN")).thenReturn(Optional.of(netCat));
+            when(knowledgeBaseRepository.findBySlug(any())).thenReturn(Optional.empty());
+            when(knowledgeBaseRepository.save(any(KnowledgeBase.class))).thenAnswer(inv -> {
+                KnowledgeBase kb = inv.getArgument(0);
+                kb.setId(9L);
+                return kb;
+            });
+
+            KnowledgeArticleDto savedKb = chatbotContextService.createArticle(
+                    KnowledgeArticleUpsertRequest.builder()
+                            .title("Khắc phục lỗi VPN Gateway")
+                            .categoryCode("VPN_NET")
+                            .content("Bước 1: Kiểm tra port 443")
+                            .build(),
+                    "agent"
+            );
+            assertEquals(9L, savedKb.getId());
+            assertEquals("NETWORK_VPN", savedKb.getCategoryCode());
+        }
+
+        @Test
+        void updateStatus_blocksStaffAcceptanceUntilAssigneeIsAssigned_andRevertsToNewOnUnassign() {
+            User customer = User.builder().id(5L).username("customer").role(UserRole.CUSTOMER).isActive(true).build();
+            User agent = User.builder().id(3L).username("agent").fullName("Trần Văn Bình").role(UserRole.AGENT).isActive(true).build();
+            User manager = User.builder().id(2L).username("manager").fullName("Lê Thị Cúc").role(UserRole.MANAGER).isActive(true).build();
+            User admin = User.builder().id(1L).username("admin").fullName("Quản trị viên").role(UserRole.ADMIN).isActive(true).build();
+
+            Ticket unassignedTicket = Ticket.builder()
+                    .id(202L)
+                    .ticketNumber("TIK-20261212-0202")
+                    .title("Sự cố mất mạng phòng họp lớn")
+                    .status(TicketStatus.NEW)
+                    .creator(customer)
+                    .assignee(null)
+                    .build();
+
+            when(ticketRepository.findById(202L)).thenReturn(Optional.of(unassignedTicket));
+            when(userRepository.findByUsername("admin")).thenReturn(Optional.of(admin));
+            when(userRepository.findByUsername("manager")).thenReturn(Optional.of(manager));
+
+            // Admin & Manager CANNOT accept (IN_PROGRESS / RESOLVED) while ticket has no assignee
+            assertThrows(BadRequestException.class, () ->
+                    ticketService.updateStatus(
+                            202L,
+                            UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
+                            "admin"
+                    )
+            );
+            assertThrows(BadRequestException.class, () ->
+                    ticketService.updateStatus(
+                            202L,
+                            UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
+                            "manager"
+                    )
+            );
+
+            // Once Manager assigns Agent, ticket moves to ASSIGNED and Admin/Manager CAN accept (IN_PROGRESS)
+            when(userRepository.findById(3L)).thenReturn(Optional.of(agent));
+            when(ticketRepository.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            TicketResponse assigned = ticketService.assignTicket(
+                    202L,
+                    AssignTicketRequest.builder().assigneeId(3L).build(),
+                    "manager"
+            );
+            assertEquals(TicketStatus.ASSIGNED, assigned.getStatus());
+            assertNotNull(assigned.getAssignee());
+
+            TicketResponse accepted = ticketService.updateStatus(
+                    202L,
+                    UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
+                    "admin"
+            );
+            assertEquals(TicketStatus.IN_PROGRESS, accepted.getStatus());
+
+            // Unassigning an IN_PROGRESS ticket reverts status back to NEW and re-blocks IN_PROGRESS
+            TicketResponse unassignedAgain = ticketService.assignTicket(
+                    202L,
+                    AssignTicketRequest.builder().assigneeId(null).build(),
+                    "manager"
+            );
+            assertEquals(TicketStatus.NEW, unassignedAgain.getStatus());
+            assertNull(unassignedAgain.getAssignee());
+
+            assertThrows(BadRequestException.class, () ->
+                    ticketService.updateStatus(
+                            202L,
+                            UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
+                            "admin"
+                    )
+            );
+        }
+
+        @Test
+        void realtimeBroadcast_pushesPublicRepliesToBothSides_andBlocksInternalNotesAndForeignTicketsFromCustomer() throws Exception {
+            ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+            TicketRealtimeService liveRealtime = new TicketRealtimeService(ticketRepository, userRepository, mapper);
+
+            User ownerCust = User.builder().id(5L).username("customer").fullName("Nguyễn Thu Trang").role(UserRole.CUSTOMER).isActive(true).build();
+            User otherCust = User.builder().id(6L).username("other_cust").fullName("Người Dùng Khác").role(UserRole.CUSTOMER).isActive(true).build();
+            User adminUser = User.builder().id(1L).username("admin").fullName("Quản trị viên Hệ thống").role(UserRole.ADMIN).isActive(true).build();
+
+            Ticket ticket = Ticket.builder()
+                    .id(303L)
+                    .ticketNumber("TIK-20261212-0303")
+                    .title("Kiểm tra chat realtime 2 chiều")
+                    .status(TicketStatus.IN_PROGRESS)
+                    .creator(ownerCust)
+                    .assignee(adminUser)
+                    .build();
+
+            when(ticketRepository.findById(303L)).thenReturn(Optional.of(ticket));
+            when(userRepository.findByUsername("customer")).thenReturn(Optional.of(ownerCust));
+            when(userRepository.findByUsername("other_cust")).thenReturn(Optional.of(otherCust));
+            when(userRepository.findByUsername("admin")).thenReturn(Optional.of(adminUser));
+
+            // Other customer is strictly blocked from subscribing to ticket 303
+            assertThrows(ForbiddenException.class, () -> liveRealtime.validateTicketSubscription(303L, "other_cust"));
+
+            // Owner customer and Admin register WebSocket sessions on ticket 303
+            WebSocketSession custWs = mock(WebSocketSession.class);
+            Map<String, Object> custAttrs = new HashMap<>();
+            when(custWs.getId()).thenReturn("ws-cust-1");
+            when(custWs.isOpen()).thenReturn(true);
+            when(custWs.getAttributes()).thenReturn(custAttrs);
+
+            WebSocketSession adminWs = mock(WebSocketSession.class);
+            Map<String, Object> adminAttrs = new HashMap<>();
+            when(adminWs.getId()).thenReturn("ws-admin-1");
+            when(adminWs.isOpen()).thenReturn(true);
+            when(adminWs.getAttributes()).thenReturn(adminAttrs);
+
+            liveRealtime.registerWebSocket(303L, custWs, liveRealtime.validateTicketSubscription(303L, "customer"));
+            liveRealtime.registerWebSocket(303L, adminWs, liveRealtime.validateTicketSubscription(303L, "admin"));
+
+            // 1. Public message is pushed immediately to BOTH Customer and Admin sessions
+            TicketCommentResponse publicReply = TicketCommentResponse.builder()
+                    .id(901L)
+                    .ticketId(303L)
+                    .content("Chào bạn, kỹ thuật đang xử lý trực tiếp")
+                    .isInternal(false)
+                    .createdAt(OffsetDateTime.now())
+                    .build();
+            liveRealtime.broadcastCommentAdded(303L, "TIK-20261212-0303", publicReply);
+
+            verify(custWs, times(1)).sendMessage(any(TextMessage.class));
+            verify(adminWs, times(1)).sendMessage(any(TextMessage.class));
+
+            // 2. Internal technical note is pushed ONLY to Admin session and NEVER to Customer session
+            TicketCommentResponse internalNote = TicketCommentResponse.builder()
+                    .id(902L)
+                    .ticketId(303L)
+                    .content("Ghi chú mật: Kiểm tra firewall nội bộ")
+                    .isInternal(true)
+                    .createdAt(OffsetDateTime.now())
+                    .build();
+            liveRealtime.broadcastCommentAdded(303L, "TIK-20261212-0303", internalNote);
+
+            verify(custWs, times(1)).sendMessage(any(TextMessage.class)); // Still 1!
+            verify(adminWs, times(2)).sendMessage(any(TextMessage.class)); // Incremented to 2!
+
+            // 3. Unregistering WebSocket sessions removes them cleanly so no further frames are sent
+            liveRealtime.unregisterWebSocket(custWs);
+            liveRealtime.unregisterWebSocket(adminWs);
+            liveRealtime.broadcastCommentAdded(303L, "TIK-20261212-0303", publicReply);
+            verify(custWs, times(1)).sendMessage(any(TextMessage.class));
+            verify(adminWs, times(2)).sendMessage(any(TextMessage.class));
         }
     }
 

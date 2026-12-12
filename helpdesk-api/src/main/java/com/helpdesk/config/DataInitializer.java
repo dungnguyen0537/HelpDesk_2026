@@ -3,18 +3,21 @@ package com.helpdesk.config;
 import com.helpdesk.entity.AgentProfile;
 import com.helpdesk.entity.Category;
 import com.helpdesk.entity.Department;
+import com.helpdesk.entity.KnowledgeBase;
 import com.helpdesk.entity.Priority;
 import com.helpdesk.entity.SlaPolicy;
 import com.helpdesk.entity.Ticket;
 import com.helpdesk.entity.TicketComment;
 import com.helpdesk.entity.TicketHistory;
 import com.helpdesk.entity.User;
+import com.helpdesk.enums.KnowledgeBaseStatus;
 import com.helpdesk.enums.TicketHistoryAction;
 import com.helpdesk.enums.TicketStatus;
 import com.helpdesk.enums.UserRole;
 import com.helpdesk.repository.AgentProfileRepository;
 import com.helpdesk.repository.CategoryRepository;
 import com.helpdesk.repository.DepartmentRepository;
+import com.helpdesk.repository.KnowledgeBaseRepository;
 import com.helpdesk.repository.PriorityRepository;
 import com.helpdesk.repository.SlaPolicyRepository;
 import com.helpdesk.repository.TicketCommentRepository;
@@ -48,6 +51,7 @@ public class DataInitializer implements CommandLineRunner {
     private final TicketCommentRepository ticketCommentRepository;
     private final TicketHistoryRepository ticketHistoryRepository;
     private final AgentProfileRepository agentProfileRepository;
+    private final KnowledgeBaseRepository knowledgeBaseRepository;
     private final PasswordEncoder passwordEncoder;
 
     private static final String LEGACY_INVALID_BCRYPT_HASH = "$2a$10$e8Z4wZ8hL4yDq1XoN.b68OUf91nJ7YF24Uf8d75eLzZ5K9U5hV6kO";
@@ -74,6 +78,7 @@ public class DataInitializer implements CommandLineRunner {
         Department hrDeptEnsure = createDepartmentIfNotFound("HR_ADMIN", "Hành chính - Nhân sự", "Quản lý nhân sự, hồ sơ, phúc lợi nhân viên");
         createDepartmentIfNotFound("MARKETING", "Marketing & Phát triển Thị trường", "Truyền thông, tiếp thị và phát triển thị trường");
         createCategoryIfNotFound("ASSET_ADMIN", "Bàn giao & Thiết bị", "Bàn giao, mượn thiết bị văn phòng, hành chính", hrDeptEnsure);
+        seedCoreKnowledgeBaseIfMissing();
 
         // Đảm bảo luôn có 4 tài khoản chuẩn (admin/manager/agent/customer - password123) ngay cả khi Flyway V2 đã seed
         if (userRepository.existsByUsername("manager") && userRepository.existsByUsername("agent") && userRepository.existsByUsername("customer")) {
@@ -311,6 +316,67 @@ public class DataInitializer implements CommandLineRunner {
         }
 
         log.info("Khởi tạo dữ liệu mẫu hoàn tất thành công! Sẵn sàng sử dụng.");
+        seedCoreKnowledgeBaseIfMissing();
+    }
+
+    private void seedCoreKnowledgeBaseIfMissing() {
+        User author = userRepository.findByUsername("admin")
+                .or(() -> userRepository.findAll().stream().findFirst())
+                .orElse(null);
+        if (author == null) {
+            return;
+        }
+        Category netCat = categoryRepository.findByCode("NETWORK_VPN")
+                .or(() -> categoryRepository.findByCode("NETWORK"))
+                .orElse(null);
+        Category hwCat = categoryRepository.findByCode("HARDWARE").orElse(netCat);
+        Category swCat = categoryRepository.findByCode("SOFTWARE").orElse(netCat);
+        Category accCat = categoryRepository.findByCode("ACCOUNT").orElse(netCat);
+
+        createKbIfNotFound(
+                "huong-dan-forticlient-vpn-tu-xa",
+                "Hướng dẫn cài đặt và cấu hình VPN FortiClient truy cập mạng cơ quan từ xa",
+                netCat,
+                author,
+                "### Các bước cấu hình FortiClient SSL-VPN\n1. Mở FortiClient VPN, chọn Configure VPN (SSL-VPN).\n2. Remote Gateway: vpn.dshinee.site (hoặc 103.159.51.10), Port 443 (dự phòng 10443).\n3. Bỏ chọn Single Sign On, đăng nhập bằng tài khoản Domain nội bộ và mã OTP 6 số."
+        );
+        createKbIfNotFound(
+                "xu-ly-outlook-disconnected-need-password",
+                "Cách xử lý khi Microsoft Outlook báo Disconnected hoặc Need Password",
+                swCat,
+                author,
+                "### Khắc phục lỗi xác thực Outlook\n1. Mở Windows Credential Manager -> Windows Credentials.\n2. Xóa các chứng chỉ cũ MicrosoftOffice16_Data:SSPI hoặc OneDriveCachedCredential.\n3. Khởi động lại Outlook và đăng nhập bằng mật khẩu Domain mới nhất."
+        );
+        createKbIfNotFound(
+                "xu-ly-may-in-offline-ket-lenh-print-spooler",
+                "Xử lý sự cố máy in mạng văn phòng báo Offline hoặc kẹt lệnh in (Print Spooler)",
+                hwCat,
+                author,
+                "### Khởi động lại Print Spooler\n1. Mở Command Prompt (Run as administrator).\n2. Chạy lần lượt: net stop spooler -> xóa file trong %systemroot%\\System32\\Spool\\Printers -> net start spooler.\n3. Kiểm tra IP máy in các tầng: Tầng 2 (192.168.1.201), Tầng 3 (192.168.1.202), Tầng 4 (192.168.1.203)."
+        );
+        createKbIfNotFound(
+                "chinh-sach-mat-khau-mo-khoa-tai-khoan-5-lan",
+                "Quy tắc mật khẩu bảo mật và mở khóa tài khoản bị khóa sau 5 lần nhập sai",
+                accCat,
+                author,
+                "### Chính sách mở khóa tài khoản\n1. Mật khẩu tối thiểu 8 ký tự, hiệu lực 90 ngày.\n2. Nhập sai 5 lần liên tiếp hệ thống tự khóa tạm thời 15 phút để chống dò mật khẩu.\n3. Trường hợp cần mở khóa khẩn cấp ngay lập tức, gọi Hotline nội bộ 8888 hoặc tạo phiếu P1."
+        );
+    }
+
+    private void createKbIfNotFound(String slug, String title, Category category, User author, String content) {
+        if (knowledgeBaseRepository.existsBySlug(slug)) {
+            return;
+        }
+        knowledgeBaseRepository.save(KnowledgeBase.builder()
+                .title(title)
+                .slug(slug)
+                .category(category)
+                .author(author)
+                .content(content)
+                .status(KnowledgeBaseStatus.PUBLISHED)
+                .viewCount(25)
+                .usefulCount(10)
+                .build());
     }
 
     private Department createDepartmentIfNotFound(String code, String name, String description) {

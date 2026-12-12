@@ -28,10 +28,15 @@ export default function CustomerFAQPage() {
   const {
     articles,
     categories: kbCategories,
+    syncFromBackend,
     voteArticle,
     incrementViews,
     votedArticles,
   } = useKnowledgeStore();
+
+  useEffect(() => {
+    syncFromBackend();
+  }, [syncFromBackend]);
 
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();

@@ -1,0 +1,433 @@
+package com.helpdesk.service.impl;
+
+import com.helpdesk.dto.chatbot.ChatbotContextResponse;
+import com.helpdesk.dto.chatbot.ChatbotSlaSummaryDto;
+import com.helpdesk.dto.chatbot.ChatbotTicketSummaryDto;
+import com.helpdesk.dto.chatbot.KnowledgeArticleDto;
+import com.helpdesk.dto.chatbot.KnowledgeArticleUpsertRequest;
+import com.helpdesk.entity.Category;
+import com.helpdesk.entity.Department;
+import com.helpdesk.entity.KnowledgeBase;
+import com.helpdesk.entity.SlaPolicy;
+import com.helpdesk.entity.Ticket;
+import com.helpdesk.entity.TicketComment;
+import com.helpdesk.entity.User;
+import com.helpdesk.enums.KnowledgeBaseStatus;
+import com.helpdesk.enums.TicketStatus;
+import com.helpdesk.enums.UserRole;
+import com.helpdesk.exception.ForbiddenException;
+import com.helpdesk.exception.ResourceNotFoundException;
+import com.helpdesk.repository.CategoryRepository;
+import com.helpdesk.repository.DepartmentRepository;
+import com.helpdesk.repository.KnowledgeBaseRepository;
+import com.helpdesk.repository.SlaPolicyRepository;
+import com.helpdesk.repository.TicketCommentRepository;
+import com.helpdesk.repository.TicketRepository;
+import com.helpdesk.repository.UserRepository;
+import com.helpdesk.service.ChatbotContextService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+@Service
+@RequiredArgsConstructor
+public class ChatbotContextServiceImpl implements ChatbotContextService {
+
+    private static final Pattern TICKET_CODE_PATTERN = Pattern.compile("((?:TIK|HD)-[0-9]{4,8}-[0-9]{3,6})", Pattern.CASE_INSENSITIVE);
+
+    private final UserRepository userRepository;
+    private final TicketRepository ticketRepository;
+    private final TicketCommentRepository ticketCommentRepository;
+    private final DepartmentRepository departmentRepository;
+    private final CategoryRepository categoryRepository;
+    private final SlaPolicyRepository slaPolicyRepository;
+    private final KnowledgeBaseRepository knowledgeBaseRepository;
+
+    @Override
+    @Transactional(readOnly = true)
+    public ChatbotContextResponse getLiveContext(String currentUsername, String query) {
+        User currentUser = userRepository.findByUsername(currentUsername)
+                .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
+
+        boolean isCustomer = currentUser.getRole() == UserRole.CUSTOMER;
+        String safeQuery = query != null ? query.trim() : "";
+
+        long totalScopedTickets;
+        long openTickets;
+        long inProgressTickets;
+        long waitingUserTickets;
+        long resolvedTickets;
+        long slaBreachedTickets;
+        long unassignedNewTickets = 0L;
+        long myAssignedActiveTickets = 0L;
+        List<Ticket> candidateTickets = new ArrayList<>();
+
+        if (isCustomer) {
+            Page<Ticket> myPage = ticketRepository.findByCreatorId(
+                    currentUser.getId(),
+                    PageRequest.of(0, 50, Sort.by(Sort.Direction.DESC, "createdAt"))
+            );
+            List<Ticket> myTickets = (myPage != null && myPage.getContent() != null) ? myPage.getContent() : List.of();
+            totalScopedTickets = myPage != null ? myPage.getTotalElements() : myTickets.size();
+            openTickets = myTickets.stream()
+                    .filter(t -> t.getStatus() == TicketStatus.NEW || t.getStatus() == TicketStatus.ASSIGNED || t.getStatus() == TicketStatus.PENDING)
+                    .count();
+            inProgressTickets = myTickets.stream().filter(t -> t.getStatus() == TicketStatus.IN_PROGRESS).count();
+            waitingUserTickets = myTickets.stream().filter(t -> t.getStatus() == TicketStatus.PENDING).count();
+            resolvedTickets = myTickets.stream().filter(t -> t.getStatus() == TicketStatus.RESOLVED || t.getStatus() == TicketStatus.CLOSED).count();
+            slaBreachedTickets = myTickets.stream()
+                    .filter(t -> Boolean.TRUE.equals(t.getSlaResolutionBreached()) || Boolean.TRUE.equals(t.getSlaResponseBreached()))
+                    .count();
+            candidateTickets.addAll(myTickets);
+        } else {
+            totalScopedTickets = ticketRepository.count();
+            unassignedNewTickets = ticketRepository.countByStatus(TicketStatus.NEW);
+            openTickets = ticketRepository.countByStatusIn(List.of(TicketStatus.NEW, TicketStatus.ASSIGNED, TicketStatus.PENDING));
+            inProgressTickets = ticketRepository.countByStatus(TicketStatus.IN_PROGRESS);
+            waitingUserTickets = ticketRepository.countByStatus(TicketStatus.PENDING);
+            resolvedTickets = ticketRepository.countByStatus(TicketStatus.RESOLVED) + ticketRepository.countByStatus(TicketStatus.CLOSED);
+            slaBreachedTickets = ticketRepository.countBreachedTickets();
+            myAssignedActiveTickets = ticketRepository.countActiveTicketsForAssignee(
+                    currentUser.getId(),
+                    List.of(TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS, TicketStatus.PENDING)
+            );
+
+            Map<Long, Ticket> deduplicated = new LinkedHashMap<>();
+            if (StringUtils.hasText(safeQuery)) {
+                Matcher matcher = TICKET_CODE_PATTERN.matcher(safeQuery);
+                while (matcher.find()) {
+                    String code = matcher.group(1).toUpperCase(Locale.ROOT);
+                    ticketRepository.findByTicketNumber(code).ifPresent(found -> {
+                        if (found.getId() != null) {
+                            deduplicated.put(found.getId(), found);
+                        }
+                    });
+                }
+            }
+
+            Page<Ticket> recentPage = ticketRepository.findAll(
+                    PageRequest.of(0, 25, Sort.by(Sort.Direction.DESC, "createdAt"))
+            );
+            if (recentPage != null && recentPage.getContent() != null) {
+                for (Ticket t : recentPage.getContent()) {
+                    if (t.getId() != null) {
+                        deduplicated.putIfAbsent(t.getId(), t);
+                    }
+                }
+            }
+            candidateTickets.addAll(deduplicated.values());
+        }
+
+        List<String> queryTokens = extractTokens(safeQuery);
+        if (!queryTokens.isEmpty()) {
+            candidateTickets.sort(Comparator.comparingInt((Ticket t) -> scoreTicket(t, queryTokens)).reversed());
+        }
+
+        List<ChatbotTicketSummaryDto> recentTicketDtos = candidateTickets.stream()
+                .limit(12)
+                .map(this::toTicketSummaryDto)
+                .collect(Collectors.toList());
+
+        List<String> deptNames = Optional.ofNullable(departmentRepository.findByIsActiveTrue())
+                .orElse(List.of())
+                .stream()
+                .map(Department::getName)
+                .filter(StringUtils::hasText)
+                .collect(Collectors.toList());
+
+        List<String> catNames = Optional.ofNullable(categoryRepository.findByIsActiveTrue())
+                .orElse(List.of())
+                .stream()
+                .map(c -> c.getDepartment() != null
+                        ? c.getName() + " (" + c.getDepartment().getName() + ")"
+                        : c.getName())
+                .filter(StringUtils::hasText)
+                .collect(Collectors.toList());
+
+        List<ChatbotSlaSummaryDto> slaDtos = Optional.ofNullable(slaPolicyRepository.findByIsActiveTrue())
+                .orElse(List.of())
+                .stream()
+                .map(this::toSlaSummaryDto)
+                .collect(Collectors.toList());
+
+        List<KnowledgeArticleDto> articleDtos = getPublishedArticles(safeQuery);
+
+        return ChatbotContextResponse.builder()
+                .currentUsername(currentUser.getUsername())
+                .currentFullName(currentUser.getFullName())
+                .currentRole(currentUser.getRole() != null ? currentUser.getRole().name() : UserRole.CUSTOMER.name())
+                .currentDepartment(currentUser.getDepartment() != null ? currentUser.getDepartment().getName() : "Chưa gán phòng ban")
+                .totalScopedTickets(totalScopedTickets)
+                .openTickets(openTickets)
+                .inProgressTickets(inProgressTickets)
+                .waitingUserTickets(waitingUserTickets)
+                .resolvedTickets(resolvedTickets)
+                .slaBreachedTickets(slaBreachedTickets)
+                .unassignedNewTickets(unassignedNewTickets)
+                .myAssignedActiveTickets(myAssignedActiveTickets)
+                .departments(deptNames)
+                .categories(catNames)
+                .slaPolicies(slaDtos)
+                .recentTickets(recentTicketDtos)
+                .knowledgeArticles(articleDtos)
+                .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<KnowledgeArticleDto> getPublishedArticles(String query) {
+        List<KnowledgeBase> published = Optional.ofNullable(
+                knowledgeBaseRepository.findByStatusOrderByUsefulCountDescViewCountDesc(KnowledgeBaseStatus.PUBLISHED)
+        ).orElse(List.of());
+
+        List<String> tokens = extractTokens(query);
+        List<KnowledgeBase> ordered = new ArrayList<>(published);
+        if (!tokens.isEmpty()) {
+            ordered.sort(Comparator.comparingInt((KnowledgeBase kb) -> scoreArticle(kb, tokens)).reversed());
+        }
+
+        return ordered.stream()
+                .limit(15)
+                .map(this::toKnowledgeArticleDto)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional
+    public KnowledgeArticleDto createArticle(KnowledgeArticleUpsertRequest request, String currentUsername) {
+        User author = requireStaffUser(currentUsername);
+        Category category = resolveCategory(request.getCategoryId(), request.getCategoryCode());
+        String cleanTitle = request.getTitle().trim();
+        String slug = buildUniqueSlug(cleanTitle, null);
+
+        KnowledgeBase entity = KnowledgeBase.builder()
+                .title(cleanTitle)
+                .slug(slug)
+                .category(category)
+                .author(author)
+                .content(request.getContent().trim())
+                .status(KnowledgeBaseStatus.PUBLISHED)
+                .viewCount(1)
+                .usefulCount(0)
+                .build();
+
+        KnowledgeBase saved = knowledgeBaseRepository.save(entity);
+        return toKnowledgeArticleDto(saved);
+    }
+
+    @Override
+    @Transactional
+    public KnowledgeArticleDto updateArticle(Long id, KnowledgeArticleUpsertRequest request, String currentUsername) {
+        requireStaffUser(currentUsername);
+        KnowledgeBase existing = knowledgeBaseRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Bài viết tri thức", "id", id));
+
+        String cleanTitle = request.getTitle().trim();
+        existing.setTitle(cleanTitle);
+        existing.setSlug(buildUniqueSlug(cleanTitle, existing.getId()));
+        existing.setContent(request.getContent().trim());
+        Category category = resolveCategory(request.getCategoryId(), request.getCategoryCode());
+        if (category != null) {
+            existing.setCategory(category);
+        }
+        existing.setStatus(KnowledgeBaseStatus.PUBLISHED);
+
+        KnowledgeBase saved = knowledgeBaseRepository.save(existing);
+        return toKnowledgeArticleDto(saved);
+    }
+
+    @Override
+    @Transactional
+    public void deleteArticle(Long id, String currentUsername) {
+        requireStaffUser(currentUsername);
+        KnowledgeBase existing = knowledgeBaseRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Bài viết tri thức", "id", id));
+        existing.setStatus(KnowledgeBaseStatus.ARCHIVED);
+        knowledgeBaseRepository.save(existing);
+    }
+
+    private User requireStaffUser(String username) {
+        User user = userRepository.findByUsername(username)
+                .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", username));
+        if (user.getRole() == UserRole.CUSTOMER) {
+            throw new ForbiddenException("Khách hàng không có quyền chỉnh sửa Cơ sở tri thức");
+        }
+        return user;
+    }
+
+    private Category resolveCategory(Long categoryId, String categoryCode) {
+        if (categoryId != null) {
+            Optional<Category> byId = categoryRepository.findById(categoryId);
+            if (byId.isPresent()) {
+                return byId.get();
+            }
+        }
+        if (StringUtils.hasText(categoryCode)) {
+            String normalized = categoryCode.trim().toUpperCase(Locale.ROOT);
+            List<String> candidates = switch (normalized) {
+                case "VPN_NET" -> List.of("NETWORK_VPN", "NETWORK", "VPN_NET");
+                case "PRINTER_HW" -> List.of("HARDWARE", "PRINTER_HW");
+                case "AUTH_SEC" -> List.of("ACCOUNT", "AUTH_SEC");
+                case "OFFICE_MAIL" -> List.of("SOFTWARE", "OFFICE_MAIL");
+                default -> List.of(normalized);
+            };
+            for (String code : candidates) {
+                Optional<Category> found = categoryRepository.findByCode(code);
+                if (found.isPresent()) {
+                    return found.get();
+                }
+            }
+        }
+        return Optional.ofNullable(categoryRepository.findByIsActiveTrue())
+                .orElse(List.of())
+                .stream()
+                .findFirst()
+                .orElse(null);
+    }
+
+    private String buildUniqueSlug(String title, Long excludeId) {
+        String normalized = Normalizer.normalize(title, Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'D')
+                .toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9]+", "-")
+                .replaceAll("(^-|-$)", "");
+        String baseSlug = StringUtils.hasText(normalized) ? normalized : "kb-article";
+        if (baseSlug.length() > 200) {
+            baseSlug = baseSlug.substring(0, 200);
+        }
+
+        String candidate = baseSlug;
+        int suffix = 1;
+        while (true) {
+            Optional<KnowledgeBase> existing = knowledgeBaseRepository.findBySlug(candidate);
+            if (existing.isEmpty() || (excludeId != null && excludeId.equals(existing.get().getId()))) {
+                return candidate;
+            }
+            candidate = baseSlug + "-" + suffix;
+            suffix++;
+        }
+    }
+
+    private ChatbotTicketSummaryDto toTicketSummaryDto(Ticket ticket) {
+        String latestPublicReply = null;
+        if (ticket.getId() != null) {
+            List<TicketComment> publicComments = ticketCommentRepository.findByTicketIdAndIsInternalFalseOrderByCreatedAtAsc(ticket.getId());
+            if (publicComments != null && !publicComments.isEmpty()) {
+                TicketComment last = publicComments.get(publicComments.size() - 1);
+                String authorName = last.getUser() != null ? last.getUser().getFullName() : "Hệ thống";
+                String content = last.getContent() != null ? last.getContent().trim() : "";
+                if (content.length() > 160) {
+                    content = content.substring(0, 157) + "...";
+                }
+                latestPublicReply = authorName + ": " + content;
+            }
+        }
+
+        return ChatbotTicketSummaryDto.builder()
+                .id(ticket.getId())
+                .ticketNumber(ticket.getTicketNumber())
+                .title(ticket.getTitle())
+                .status(ticket.getStatus() != null ? ticket.getStatus().name() : "NEW")
+                .priorityCode(ticket.getPriority() != null ? ticket.getPriority().getCode() : "MEDIUM")
+                .priorityName(ticket.getPriority() != null ? ticket.getPriority().getName() : "Trung bình")
+                .categoryName(ticket.getCategory() != null ? ticket.getCategory().getName() : "Hỗ trợ kỹ thuật")
+                .departmentName(ticket.getDepartment() != null ? ticket.getDepartment().getName() : "IT Operations")
+                .creatorName(ticket.getCreator() != null ? ticket.getCreator().getFullName() : "Người dùng")
+                .assigneeName(ticket.getAssignee() != null ? ticket.getAssignee().getFullName() : "Chưa phân công")
+                .slaResolutionDeadline(ticket.getSlaResolutionDeadline())
+                .slaBreached(Boolean.TRUE.equals(ticket.getSlaResolutionBreached()) || Boolean.TRUE.equals(ticket.getSlaResponseBreached()))
+                .createdAt(ticket.getCreatedAt())
+                .latestPublicReply(latestPublicReply)
+                .build();
+    }
+
+    private ChatbotSlaSummaryDto toSlaSummaryDto(SlaPolicy sla) {
+        return ChatbotSlaSummaryDto.builder()
+                .name(sla.getName())
+                .priorityCode(sla.getPriority() != null ? sla.getPriority().getCode() : "MEDIUM")
+                .categoryName(sla.getCategory() != null ? sla.getCategory().getName() : "Tất cả danh mục")
+                .firstResponseMinutes(sla.getFirstResponseTimeMinutes())
+                .resolutionMinutes(sla.getResolutionTimeMinutes())
+                .build();
+    }
+
+    private KnowledgeArticleDto toKnowledgeArticleDto(KnowledgeBase kb) {
+        return KnowledgeArticleDto.builder()
+                .id(kb.getId())
+                .title(kb.getTitle())
+                .slug(kb.getSlug())
+                .categoryCode(kb.getCategory() != null ? kb.getCategory().getCode() : "GENERAL")
+                .categoryName(kb.getCategory() != null ? kb.getCategory().getName() : "Cơ sở tri thức")
+                .authorName(kb.getAuthor() != null ? kb.getAuthor().getFullName() : "Bộ phận Kỹ thuật")
+                .content(kb.getContent())
+                .viewCount(kb.getViewCount() != null ? kb.getViewCount() : 0)
+                .usefulCount(kb.getUsefulCount() != null ? kb.getUsefulCount() : 0)
+                .updatedAt(kb.getUpdatedAt() != null ? kb.getUpdatedAt() : kb.getCreatedAt())
+                .build();
+    }
+
+    private List<String> extractTokens(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return List.of();
+        }
+        String[] parts = raw.toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}\\-]+", " ")
+                .trim()
+                .split("\\s+");
+        List<String> tokens = new ArrayList<>();
+        for (String part : parts) {
+            if (part.length() >= 2) {
+                tokens.add(part);
+            }
+        }
+        return tokens;
+    }
+
+    private int scoreArticle(KnowledgeBase kb, List<String> tokens) {
+        String title = kb.getTitle() != null ? kb.getTitle().toLowerCase(Locale.ROOT) : "";
+        String cat = (kb.getCategory() != null && kb.getCategory().getName() != null)
+                ? kb.getCategory().getName().toLowerCase(Locale.ROOT)
+                : "";
+        String content = kb.getContent() != null ? kb.getContent().toLowerCase(Locale.ROOT) : "";
+
+        int score = 0;
+        for (String tok : tokens) {
+            if (title.contains(tok)) score += 6;
+            if (cat.contains(tok)) score += 3;
+            if (content.contains(tok)) score += 2;
+        }
+        return score;
+    }
+
+    private int scoreTicket(Ticket t, List<String> tokens) {
+        String code = t.getTicketNumber() != null ? t.getTicketNumber().toLowerCase(Locale.ROOT) : "";
+        String title = t.getTitle() != null ? t.getTitle().toLowerCase(Locale.ROOT) : "";
+        String desc = t.getDescription() != null ? t.getDescription().toLowerCase(Locale.ROOT) : "";
+
+        int score = 0;
+        for (String tok : tokens) {
+            if (code.contains(tok)) score += 15;
+            if (title.contains(tok)) score += 5;
+            if (desc.contains(tok)) score += 2;
+        }
+        return score;
+    }
+}

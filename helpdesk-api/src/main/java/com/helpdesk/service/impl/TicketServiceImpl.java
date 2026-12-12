@@ -32,6 +32,7 @@ import com.helpdesk.repository.TicketCommentRepository;
 import com.helpdesk.repository.TicketHistoryRepository;
 import com.helpdesk.repository.TicketRepository;
 import com.helpdesk.repository.UserRepository;
+import com.helpdesk.service.TicketRealtimeService;
 import com.helpdesk.service.TicketService;
 import com.helpdesk.util.DtoMapper;
 import jakarta.persistence.criteria.Predicate;
@@ -66,6 +67,7 @@ public class TicketServiceImpl implements TicketService {
     private final TicketCommentRepository ticketCommentRepository;
     private final TicketHistoryRepository ticketHistoryRepository;
     private final AgentProfileRepository agentProfileRepository;
+    private final TicketRealtimeService ticketRealtimeService;
 
     @Override
     @Transactional
@@ -204,6 +206,16 @@ public class TicketServiceImpl implements TicketService {
             } else {
                 throw new ForbiddenException("Khách hàng chỉ có quyền hủy, xác nhận đóng hoặc mở lại phiếu của mình");
             }
+        } else {
+            TicketStatus requestedStatus = request.getStatus();
+            boolean requiresAssignee = requestedStatus == TicketStatus.ASSIGNED
+                    || requestedStatus == TicketStatus.IN_PROGRESS
+                    || requestedStatus == TicketStatus.PENDING
+                    || requestedStatus == TicketStatus.RESOLVED
+                    || requestedStatus == TicketStatus.CLOSED;
+            if (requiresAssignee && ticket.getAssignee() == null) {
+                throw new BadRequestException("Bắt buộc phải phân công người phụ trách ticket trước khi tiếp nhận xử lý");
+            }
         }
 
         TicketStatus oldStatus = ticket.getStatus();
@@ -317,6 +329,7 @@ public class TicketServiceImpl implements TicketService {
             }
 
             // If note provided, add comment
+            TicketComment savedStatusComment = null;
             if (StringUtils.hasText(request.getSolutionNote())) {
                 TicketComment comment = TicketComment.builder()
                         .ticket(ticket)
@@ -324,8 +337,22 @@ public class TicketServiceImpl implements TicketService {
                         .content("[Cập nhật trạng thái sang " + newStatus.name() + "]: " + request.getSolutionNote())
                         .isInternal(false)
                         .build();
-                ticketCommentRepository.save(comment);
+                savedStatusComment = ticketCommentRepository.save(comment);
             }
+
+            Ticket updatedTicket = ticketRepository.save(ticket);
+            TicketResponse response = DtoMapper.toTicketResponse(updatedTicket);
+            if (ticketRealtimeService != null) {
+                if (savedStatusComment != null) {
+                    ticketRealtimeService.broadcastCommentAdded(
+                            updatedTicket.getId(),
+                            updatedTicket.getTicketNumber(),
+                            DtoMapper.toTicketCommentResponse(savedStatusComment)
+                    );
+                }
+                ticketRealtimeService.broadcastTicketUpdated(response);
+            }
+            return response;
         }
 
         Ticket updatedTicket = ticketRepository.save(ticket);
@@ -415,6 +442,7 @@ public class TicketServiceImpl implements TicketService {
                     .build();
             ticketHistoryRepository.save(history);
 
+            TicketComment savedPrioComment = null;
             if (StringUtils.hasText(request.getNote())) {
                 TicketComment comment = TicketComment.builder()
                         .ticket(ticket)
@@ -422,8 +450,22 @@ public class TicketServiceImpl implements TicketService {
                         .content("[Cập nhật mức độ ưu tiên sang " + newPriority.getCode() + "]: " + request.getNote())
                         .isInternal(true)
                         .build();
-                ticketCommentRepository.save(comment);
+                savedPrioComment = ticketCommentRepository.save(comment);
             }
+
+            Ticket savedTicket = ticketRepository.save(ticket);
+            TicketResponse response = DtoMapper.toTicketResponse(savedTicket);
+            if (ticketRealtimeService != null) {
+                if (savedPrioComment != null) {
+                    ticketRealtimeService.broadcastCommentAdded(
+                            savedTicket.getId(),
+                            savedTicket.getTicketNumber(),
+                            DtoMapper.toTicketCommentResponse(savedPrioComment)
+                    );
+                }
+                ticketRealtimeService.broadcastTicketUpdated(response);
+            }
+            return response;
         }
 
         Ticket savedTicket = ticketRepository.save(ticket);
@@ -443,6 +485,12 @@ public class TicketServiceImpl implements TicketService {
             throw new ForbiddenException("Khách hàng không có quyền phân công ticket");
         }
 
+        if (currentUser.getRole() == UserRole.AGENT) {
+            if (request == null || request.getAssigneeId() == null || !request.getAssigneeId().equals(currentUser.getId())) {
+                throw new ForbiddenException("Kỹ thuật viên chỉ được phép tự nhận phiếu về mình; việc điều phối hoặc hủy phân công thuộc quyền Quản lý / Admin");
+            }
+        }
+
         User oldAssignee = ticket.getAssignee();
         boolean isTicketActive = ticket.getStatus() != TicketStatus.RESOLVED
                 && ticket.getStatus() != TicketStatus.CLOSED
@@ -451,7 +499,9 @@ public class TicketServiceImpl implements TicketService {
         if (request == null || request.getAssigneeId() == null) {
             if (oldAssignee != null) {
                 ticket.setAssignee(null);
-                if (ticket.getStatus() == TicketStatus.ASSIGNED) {
+                if (ticket.getStatus() == TicketStatus.ASSIGNED
+                        || ticket.getStatus() == TicketStatus.IN_PROGRESS
+                        || ticket.getStatus() == TicketStatus.PENDING) {
                     ticket.setStatus(TicketStatus.NEW);
                 }
                 if (isTicketActive) {
@@ -472,7 +522,11 @@ public class TicketServiceImpl implements TicketService {
                 ticketHistoryRepository.save(history);
             }
             Ticket savedUnassigned = ticketRepository.save(ticket);
-            return DtoMapper.toTicketResponse(savedUnassigned);
+            TicketResponse unassignedResponse = DtoMapper.toTicketResponse(savedUnassigned);
+            if (ticketRealtimeService != null) {
+                ticketRealtimeService.broadcastTicketUpdated(unassignedResponse);
+            }
+            return unassignedResponse;
         }
 
         User assignee = userRepository.findById(request.getAssigneeId())
@@ -515,6 +569,7 @@ public class TicketServiceImpl implements TicketService {
                 .build();
         ticketHistoryRepository.save(history);
 
+        TicketComment savedAssignComment = null;
         if (StringUtils.hasText(request.getNote())) {
             TicketComment comment = TicketComment.builder()
                     .ticket(ticket)
@@ -522,11 +577,22 @@ public class TicketServiceImpl implements TicketService {
                     .content("[Phân công xử lý]: " + request.getNote())
                     .isInternal(true)
                     .build();
-            ticketCommentRepository.save(comment);
+            savedAssignComment = ticketCommentRepository.save(comment);
         }
 
         Ticket savedTicket = ticketRepository.save(ticket);
-        return DtoMapper.toTicketResponse(savedTicket);
+        TicketResponse response = DtoMapper.toTicketResponse(savedTicket);
+        if (ticketRealtimeService != null) {
+            if (savedAssignComment != null) {
+                ticketRealtimeService.broadcastCommentAdded(
+                        savedTicket.getId(),
+                        savedTicket.getTicketNumber(),
+                        DtoMapper.toTicketCommentResponse(savedAssignComment)
+                );
+            }
+            ticketRealtimeService.broadcastTicketUpdated(response);
+        }
+        return response;
     }
 
     @Override
@@ -545,11 +611,13 @@ public class TicketServiceImpl implements TicketService {
         }
 
         boolean isInternal = Boolean.TRUE.equals(request.getIsInternal());
+        boolean statusAutoResumed = false;
         if (currentUser.getRole() == UserRole.CUSTOMER) {
             isInternal = false;
             if (ticket.getStatus() == TicketStatus.PENDING) {
                 ticket.setStatus(TicketStatus.IN_PROGRESS);
                 ticketRepository.save(ticket);
+                statusAutoResumed = true;
                 TicketHistory resumeHistory = TicketHistory.builder()
                         .ticket(ticket)
                         .changedBy(currentUser)
@@ -579,7 +647,14 @@ public class TicketServiceImpl implements TicketService {
                 .build();
 
         TicketComment savedComment = ticketCommentRepository.save(comment);
-        return DtoMapper.toTicketCommentResponse(savedComment);
+        TicketCommentResponse commentResponse = DtoMapper.toTicketCommentResponse(savedComment);
+        if (ticketRealtimeService != null) {
+            ticketRealtimeService.broadcastCommentAdded(ticket.getId(), ticket.getTicketNumber(), commentResponse);
+            if (statusAutoResumed) {
+                ticketRealtimeService.broadcastTicketUpdated(DtoMapper.toTicketResponse(ticket));
+            }
+        }
+        return commentResponse;
     }
 
     @Override

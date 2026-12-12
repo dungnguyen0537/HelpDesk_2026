@@ -24,6 +24,14 @@ export default function Header({ onOpenMobileSidebar }) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState('');
+  const [clockNow, setClockNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timerId = setInterval(() => {
+      setClockNow(Date.now());
+    }, 60000);
+    return () => clearInterval(timerId);
+  }, []);
 
   const notifRef = useRef(null);
   const profileRef = useRef(null);
@@ -179,7 +187,7 @@ export default function Header({ onOpenMobileSidebar }) {
                         {n.title}
                       </p>
                       <span className="text-[10px] text-slate-400">
-                        {formatTimeAgo(n.createdAt) || 'Vừa xong'}
+                        {formatTimeAgo(n.createdAt, clockNow) || 'Vừa xong'}
                       </span>
                     </div>
                   ))
@@ -238,7 +246,7 @@ export default function Header({ onOpenMobileSidebar }) {
                 <span>Hồ sơ cá nhân</span>
               </button>
 
-              {user?.role === 'ADMIN' && (
+              {(user?.role === 'ADMIN' || user?.role === 'MANAGER') && (
                 <button
                   type="button"
                   onClick={() => {
@@ -248,7 +256,7 @@ export default function Header({ onOpenMobileSidebar }) {
                   className="w-full px-4 py-2 text-xs text-slate-700 hover:bg-slate-50 flex items-center space-x-2 text-left"
                 >
                   <Shield className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Quản trị hệ thống</span>
+                  <span>{user?.role === 'ADMIN' ? 'Quản trị hệ thống' : 'Nhân sự & Phê duyệt'}</span>
                 </button>
               )}
 

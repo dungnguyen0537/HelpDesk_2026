@@ -41,6 +41,14 @@ export default function AdminUsersPage() {
   } = useUserStore();
   const storeDepartments = useAdminStore((s) => s.departments);
   const { user: currentUser, setUser: setAuthUser } = useAuthStore();
+  const isAdmin = currentUser?.role === 'ADMIN';
+  const assignableRoles = isAdmin
+    ? ROLES_LIST
+    : ROLES_LIST.filter((r) => r.value === 'CUSTOMER' || r.value === 'AGENT');
+  const canManageTargetUser = (targetUser) => {
+    if (isAdmin) return true;
+    return targetUser?.role !== 'ADMIN' && targetUser?.role !== 'MANAGER';
+  };
 
   useEffect(() => {
     fetchUsers();
@@ -203,6 +211,10 @@ export default function AdminUsersPage() {
       showNotification('Mật khẩu khởi tạo phải có ít nhất 6 ký tự.', 'error');
       return;
     }
+    if (!isAdmin && (addForm.role === 'ADMIN' || addForm.role === 'MANAGER')) {
+      showNotification('Trưởng phòng chỉ được phép tạo tài khoản Kỹ thuật viên hoặc Cán bộ / Nhân viên.', 'error');
+      return;
+    }
     const selectedDept = addForm.department || departmentNames[0] || 'IT Operations & Hạ Tầng Mạng';
     const result = addUser({
       ...addForm,
@@ -241,6 +253,15 @@ export default function AdminUsersPage() {
         showNotification('Không thể tự thay đổi hoặc hạ quyền vai trò của tài khoản đang đăng nhập.', 'error');
         return;
       }
+    }
+
+    if (!editingSelf && !canManageTargetUser(editingUser)) {
+      showNotification('Trưởng phòng không có quyền chỉnh sửa tài khoản Quản trị viên hoặc Quản lý khác.', 'error');
+      return;
+    }
+    if (!isAdmin && !editingSelf && (editForm.role === 'ADMIN' || editForm.role === 'MANAGER')) {
+      showNotification('Chỉ Quản trị viên hệ thống mới được phép cấp quyền Quản lý hoặc Quản trị viên.', 'error');
+      return;
     }
 
     const selectedDept = editForm.department || editingUser.department;
@@ -594,21 +615,24 @@ export default function AdminUsersPage() {
                               <UserX className="w-3.5 h-3.5" />
                               <span>Từ chối</span>
                             </button>
-                            <button
-                              type="button"
-                              disabled={isSelf}
-                              onClick={() => handleRequestDelete(u)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-35 disabled:cursor-not-allowed align-middle"
-                              title={isSelf ? 'Không thể xóa tài khoản đang đăng nhập' : 'Xóa tài khoản (UC11)'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                disabled={isSelf}
+                                onClick={() => handleRequestDelete(u)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-35 disabled:cursor-not-allowed align-middle"
+                                title={isSelf ? 'Không thể xóa tài khoản đang đăng nhập' : 'Xóa tài khoản (UC11)'}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </>
                         ) : (
                           <>
                             {/* Edit Button */}
                             <button
                               type="button"
+                              disabled={!isSelf && !canManageTargetUser(u)}
                               onClick={() => {
                                 setEditingUser(u);
                                 setEditForm({
@@ -620,8 +644,12 @@ export default function AdminUsersPage() {
                                   isActive: Boolean(u.isActive),
                                 });
                               }}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-primary-600 hover:bg-slate-100 transition-colors"
-                              title="Chỉnh sửa thông tin"
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-primary-600 hover:bg-slate-100 transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+                              title={
+                                !isSelf && !canManageTargetUser(u)
+                                  ? 'Chỉ Admin mới được chỉnh sửa tài khoản Quản trị / Quản lý'
+                                  : 'Chỉnh sửa thông tin'
+                              }
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
@@ -629,12 +657,17 @@ export default function AdminUsersPage() {
                             {/* Reset Password Button */}
                             <button
                               type="button"
+                              disabled={!isSelf && !canManageTargetUser(u)}
                               onClick={() => {
                                 setResettingUser(u);
                                 setNewPasswordInput('password123');
                               }}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition-colors"
-                              title="Đặt lại mật khẩu"
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+                              title={
+                                !isSelf && !canManageTargetUser(u)
+                                  ? 'Chỉ Admin mới được đặt lại mật khẩu tài khoản Quản trị / Quản lý'
+                                  : 'Đặt lại mật khẩu'
+                              }
                             >
                               <KeyRound className="w-3.5 h-3.5" />
                             </button>
@@ -642,7 +675,7 @@ export default function AdminUsersPage() {
                             {/* Lock / Unlock Toggle */}
                             <button
                               type="button"
-                              disabled={isSelf && u.isActive}
+                              disabled={(isSelf && u.isActive) || (!isSelf && !canManageTargetUser(u))}
                               onClick={() => handleToggleLock(u)}
                               className={`p-1.5 rounded-lg transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${
                                 u.isActive
@@ -652,6 +685,8 @@ export default function AdminUsersPage() {
                               title={
                                 isSelf && u.isActive
                                   ? 'Không thể tự khóa tài khoản đang đăng nhập'
+                                  : !isSelf && !canManageTargetUser(u)
+                                  ? 'Chỉ Admin mới được khóa tài khoản Quản trị / Quản lý'
                                   : u.isActive
                                   ? 'Khóa tài khoản'
                                   : 'Mở khóa tài khoản'
@@ -660,16 +695,18 @@ export default function AdminUsersPage() {
                               {u.isActive ? <Ban className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5" />}
                             </button>
 
-                            {/* Delete User Button (UC11) */}
-                            <button
-                              type="button"
-                              disabled={isSelf}
-                              onClick={() => handleRequestDelete(u)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
-                              title={isSelf ? 'Không thể tự xóa tài khoản đang đăng nhập' : 'Xóa tài khoản (UC11)'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {/* Delete User Button (UC11 — Admin only) */}
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                disabled={isSelf}
+                                onClick={() => handleRequestDelete(u)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+                                title={isSelf ? 'Không thể tự xóa tài khoản đang đăng nhập' : 'Xóa tài khoản (UC11)'}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </>
                         )}
                       </td>
@@ -810,7 +847,7 @@ export default function AdminUsersPage() {
                   onChange={(e) => setAddForm({ ...addForm, role: e.target.value })}
                   className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white"
                 >
-                  {ROLES_LIST.map((r) => (
+                  {assignableRoles.map((r) => (
                     <option key={r.value} value={r.value}>
                       {r.label}
                     </option>
@@ -924,7 +961,7 @@ export default function AdminUsersPage() {
                   onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}
                   className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary-500 bg-white disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                 >
-                  {ROLES_LIST.map((r) => (
+                  {(editingSelf ? ROLES_LIST : assignableRoles).map((r) => (
                     <option key={r.value} value={r.value}>
                       {r.label}
                     </option>

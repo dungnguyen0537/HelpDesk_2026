@@ -1,5 +1,15 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { isBackendSession } from '../api/axiosClient';
+import { chatbotApi } from '../api/chatbotApi';
+
+const mapBackendCategoryToUiCode = (code = '', name = '') => {
+  const raw = `${code} ${name}`.toUpperCase();
+  if (/(NETWORK|VPN|MẠNG|WIFI)/.test(raw)) return 'VPN_NET';
+  if (/(HARDWARE|PRINTER|PHẦN CỨNG|MÁY IN|THIẾT BỊ)/.test(raw)) return 'PRINTER_HW';
+  if (/(ACCOUNT|AUTH|TÀI KHOẢN|MẬT KHẨU|BẢO MẬT)/.test(raw)) return 'AUTH_SEC';
+  return 'OFFICE_MAIL';
+};
 
 export const INITIAL_CATEGORIES = [
   {
@@ -245,6 +255,66 @@ export const useKnowledgeStore = create(
       categories: INITIAL_CATEGORIES,
       votedArticles: {}, // { [articleId]: 'up' | 'down' }
 
+      // Sync published Knowledge Base articles from PostgreSQL without losing rich local guides
+      syncFromBackend: async () => {
+        if (!isBackendSession()) return;
+        try {
+          const res = await chatbotApi.getKnowledgeBase();
+          const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+          if (list.length === 0) return;
+
+          set((state) => {
+            const categories = state.categories || INITIAL_CATEGORIES;
+            const current = Array.isArray(state.articles) ? [...state.articles] : [];
+
+            list.forEach((dbArt) => {
+              const titleNorm = String(dbArt.title || '').trim().toLowerCase();
+              if (!titleNorm) return;
+              const uiCat = mapBackendCategoryToUiCode(dbArt.categoryCode, dbArt.categoryName);
+              const catObj = categories.find((c) => c.id === uiCat);
+              const updatedStr = dbArt.updatedAt
+                ? new Date(dbArt.updatedAt).toLocaleDateString('vi-VN')
+                : new Date().toLocaleDateString('vi-VN');
+              const content = String(dbArt.content || '');
+              const summary =
+                content.replace(/[#*`>-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140) +
+                (content.length > 140 ? '...' : '');
+
+              const existingIdx = current.findIndex(
+                (a) =>
+                  (a.backendId && String(a.backendId) === String(dbArt.id)) ||
+                  String(a.title || '').trim().toLowerCase() === titleNorm
+              );
+
+              if (existingIdx >= 0) {
+                current[existingIdx] = {
+                  ...current[existingIdx],
+                  backendId: dbArt.id,
+                };
+              } else {
+                current.unshift({
+                  id: `db-${dbArt.id}`,
+                  backendId: dbArt.id,
+                  title: dbArt.title,
+                  category: uiCat,
+                  categoryName: catObj ? catObj.title : dbArt.categoryName || 'Hỗ trợ kỹ thuật',
+                  author: dbArt.authorName || 'Bộ phận Kỹ thuật',
+                  views: Number(dbArt.viewCount) || 1,
+                  likes: Number(dbArt.usefulCount) || 0,
+                  updated: updatedStr,
+                  summary,
+                  content,
+                });
+              }
+            });
+
+            return { articles: current };
+          });
+        } catch {
+          // Keep local store articles when backend is offline
+        }
+      },
+
       // Get count of articles per category
       getCategoryCount: (catId) => {
         return get().articles.filter((a) => String(a.category) === String(catId)).length;
@@ -283,6 +353,25 @@ export const useKnowledgeStore = create(
         set((state) => ({
           articles: [created, ...state.articles],
         }));
+
+        if (isBackendSession() && title && content) {
+          chatbotApi
+            .createKnowledgeArticle({
+              title,
+              categoryCode: String(categoryId),
+              content,
+            })
+            .then((res) => {
+              const saved = res?.data || res;
+              if (!saved?.id) return;
+              set((state) => ({
+                articles: state.articles.map((a) =>
+                  String(a.id) === String(created.id) ? { ...a, backendId: saved.id } : a
+                ),
+              }));
+            })
+            .catch(() => {});
+        }
 
         return created;
       },
@@ -332,20 +421,44 @@ export const useKnowledgeStore = create(
                   : updatedFields.categoryName || a.categoryName,
                 updated: dateStr,
               };
-              return updatedArticle;
+              if (updatedArticle?.backendId && isBackendSession()) {
+          chatbotApi
+            .updateKnowledgeArticle(updatedArticle.backendId, {
+              title: updatedArticle.title,
+              categoryCode: String(updatedArticle.category || ''),
+              content: updatedArticle.content,
+            })
+            .catch(() => {});
+        }
+
+        return updatedArticle;
             }
             return a;
           }),
         }));
+
+        if (updatedArticle?.backendId && isBackendSession()) {
+          chatbotApi
+            .updateKnowledgeArticle(updatedArticle.backendId, {
+              title: updatedArticle.title,
+              categoryCode: String(updatedArticle.category || ''),
+              content: updatedArticle.content,
+            })
+            .catch(() => {});
+        }
 
         return updatedArticle;
       },
 
       // Delete an article by ID
       deleteArticle: (id) => {
+        const target = get().articles.find((a) => String(a.id) === String(id));
         set((state) => ({
           articles: state.articles.filter((a) => String(a.id) !== String(id)),
         }));
+        if (target?.backendId && isBackendSession()) {
+          chatbotApi.deleteKnowledgeArticle(target.backendId).catch(() => {});
+        }
       },
 
       // Vote on an article (helpful / unhelpful)

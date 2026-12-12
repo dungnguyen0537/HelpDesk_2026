@@ -26,6 +26,13 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
   const activeTicketCount = tickets.filter(
     (t) => t.status !== 'RESOLVED' && t.status !== 'CLOSED' && t.status !== 'CANCELLED'
   ).length;
+  const myAssignedActiveCount = tickets.filter((t) => {
+    if (t.status === 'RESOLVED' || t.status === 'CLOSED' || t.status === 'CANCELLED') return false;
+    if (t.assigneeId && user?.id && String(t.assigneeId) === String(user.id)) return true;
+    const fullName = (user?.fullName || '').trim().toLowerCase();
+    const assigneeName = (t.assignee || t.assignedTo || '').trim().toLowerCase();
+    return Boolean(fullName && assigneeName && assigneeName.includes(fullName));
+  }).length;
 
   const navItems = [
     {
@@ -61,6 +68,15 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
               { label: 'Phòng ban', path: '/admin/departments', icon: Building2 },
               { label: 'Danh mục sự cố', path: '/admin/categories', icon: FolderTree },
               { label: 'Chính sách SLA', path: '/admin/sla-policies', icon: ClockAlert },
+            ],
+          },
+        ]
+      : role === 'MANAGER'
+      ? [
+          {
+            title: 'QUẢN LÝ NHÂN SỰ',
+            items: [
+              { label: 'Nhân sự & Phê duyệt', path: '/admin/users', icon: Users },
             ],
           },
         ]
@@ -158,7 +174,9 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
               Sẵn sàng
             </span>
           </div>
-          <p className="text-[11px] text-slate-400">Đang nhận: <strong className="text-white">3/5 phiếu</strong></p>
+          <p className="text-[11px] text-slate-400">
+            Đang phụ trách: <strong className="text-white">{myAssignedActiveCount} phiếu mở</strong>
+          </p>
         </div>
       )}
     </aside>

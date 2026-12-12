@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import { useAdminStore } from './adminStore';
 import { ticketApi } from '../api/ticketApi';
 import { isBackendSession } from '../api/axiosClient';
+import { publishCrossTabTicketEvent } from '../services/ticketRealtimeClient';
 
 // 8 Realistic Seed Tickets for HelpDesk Management System
 export const initialTickets = [
@@ -469,6 +470,74 @@ const PRIORITY_TO_BACKEND_ID = {
   URGENT: 4,
 };
 
+const mapBackendCommentToUi = (c) => ({
+  id: c.id,
+  backendId: c.id,
+  author: c.user?.fullName || c.user?.username || 'Người dùng',
+  authorId: c.user?.id ?? null,
+  authorUsername: c.user?.username || '',
+  role: c.user?.role || 'AGENT',
+  time: c.createdAt
+    ? new Date(c.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+    : new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+  createdAt: c.createdAt || new Date().toISOString(),
+  content: c.content,
+  isInternal: Boolean(c.isInternal),
+  isOptimistic: false,
+});
+
+const upsertCommentDeduplicated = (existingComments = [], incoming) => {
+  const safeList = Array.isArray(existingComments) ? [...existingComments] : [];
+  if (!incoming) return safeList;
+
+  // 1. Exact ID or backendId match
+  const exactIdx = safeList.findIndex(
+    (c) =>
+      (incoming.backendId != null &&
+        c.backendId != null &&
+        String(c.backendId) === String(incoming.backendId)) ||
+      String(c.id) === String(incoming.id)
+  );
+  if (exactIdx >= 0) {
+    safeList[exactIdx] = {
+      ...safeList[exactIdx],
+      ...incoming,
+      isOptimistic: false,
+      attachments:
+        incoming.attachments?.length
+          ? incoming.attachments
+          : safeList[exactIdx].attachments || [],
+    };
+    return safeList;
+  }
+
+  // 2. Match optimistic pending comment sent by this client
+  const optIdx = safeList.findIndex(
+    (c) =>
+      c.isOptimistic &&
+      c.content === incoming.content &&
+      Boolean(c.isInternal) === Boolean(incoming.isInternal)
+  );
+  if (optIdx >= 0) {
+    safeList[optIdx] = {
+      ...safeList[optIdx],
+      ...incoming,
+      isOptimistic: false,
+      attachments:
+        incoming.attachments?.length
+          ? incoming.attachments
+          : safeList[optIdx].attachments || [],
+    };
+    return safeList;
+  }
+
+  safeList.push({
+    ...incoming,
+    attachments: Array.isArray(incoming.attachments) ? incoming.attachments : [],
+  });
+  return safeList;
+};
+
 const mapBackendTicketToUi = (bt) => {
   const priorityCode = bt.priority?.code || 'MEDIUM';
   const sla = calculateSLA(priorityCode);
@@ -590,17 +659,7 @@ export const useTicketStore = create(
         try {
           const res = await ticketApi.getComments(ticket.backendId);
           const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-          const mappedComments = list.map((c) => ({
-            id: c.id,
-            author: c.user?.fullName || c.user?.username || 'Người dùng',
-            role: c.user?.role || 'AGENT',
-            time: c.createdAt
-              ? new Date(c.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
-              : 'Vừa xong',
-            createdAt: c.createdAt || new Date().toISOString(),
-            content: c.content,
-            isInternal: Boolean(c.isInternal),
-          }));
+          const mappedComments = list.map(mapBackendCommentToUi);
 
           set((state) => ({
             tickets: state.tickets.map((t) => {
@@ -608,18 +667,204 @@ export const useTicketStore = create(
               const prevComments = Array.isArray(t.comments) ? t.comments : [];
               const mergedComments = mappedComments.map((mc) => {
                 const prevMatch = prevComments.find(
-                  (pc) => pc.id === mc.id || (pc.attachments?.length && pc.content === mc.content)
+                  (pc) =>
+                    String(pc.backendId || pc.id) === String(mc.id) ||
+                    (pc.isOptimistic && pc.content === mc.content) ||
+                    (pc.attachments?.length && pc.content === mc.content)
                 );
                 return prevMatch?.attachments?.length
                   ? { ...mc, attachments: prevMatch.attachments }
                   : { ...mc, attachments: [] };
               });
-              return { ...t, comments: mergedComments };
+              // Preserve any in-flight optimistic comments not yet echoed by GET /comments
+              const unsyncedOptimistic = prevComments.filter(
+                (pc) =>
+                  pc.isOptimistic &&
+                  !mergedComments.some(
+                    (mc) =>
+                      mc.content === pc.content && Boolean(mc.isInternal) === Boolean(pc.isInternal)
+                  )
+              );
+              const nextComments = [...mergedComments, ...unsyncedOptimistic];
+              const sameFingerprint =
+                prevComments.length === nextComments.length &&
+                prevComments.every(
+                  (pc, i) =>
+                    String(pc.backendId || pc.id) ===
+                      String(nextComments[i].backendId || nextComments[i].id) &&
+                    pc.content === nextComments[i].content
+                );
+              if (sameFingerprint) return t;
+              return { ...t, comments: nextComments };
             }),
           }));
         } catch (err) {
           console.warn('Could not fetch ticket comments from backend:', err?.message);
         }
+      },
+
+      // Silent single-ticket delta sync (updates state ONLY if ticket metadata or comments changed)
+      syncSingleTicketRealtime: async (ticketId) => {
+        if (!isBackendSession()) return;
+        const ticket = get().tickets.find(
+          (t) => t.id === ticketId || (t.backendId && String(t.backendId) === String(ticketId))
+        );
+        if (!ticket?.backendId) return;
+
+        try {
+          const [ticketRes, commentsRes] = await Promise.all([
+            ticketApi.getTicketById(ticket.backendId).catch(() => null),
+            ticketApi.getComments(ticket.backendId).catch(() => null),
+          ]);
+
+          const bt = ticketRes?.data || ticketRes;
+          const mappedTicket = bt && (bt.id || bt.ticketNumber) ? mapBackendTicketToUi(bt) : null;
+          const rawComments = Array.isArray(commentsRes?.data)
+            ? commentsRes.data
+            : Array.isArray(commentsRes)
+            ? commentsRes
+            : null;
+          const mappedComments = rawComments ? rawComments.map(mapBackendCommentToUi) : null;
+
+          if (!mappedTicket && !mappedComments) return;
+
+          set((state) => {
+            let changed = false;
+            const nextTickets = state.tickets.map((t) => {
+              if (t.id !== ticket.id) return t;
+
+              let nextComments = Array.isArray(t.comments) ? t.comments : [];
+              if (mappedComments) {
+                const merged = mappedComments.map((mc) => {
+                  const prevMatch = nextComments.find(
+                    (pc) =>
+                      String(pc.backendId || pc.id) === String(mc.id) ||
+                      (pc.isOptimistic && pc.content === mc.content) ||
+                      (pc.attachments?.length && pc.content === mc.content)
+                  );
+                  return prevMatch?.attachments?.length
+                    ? { ...mc, attachments: prevMatch.attachments }
+                    : { ...mc, attachments: [] };
+                });
+                const unsyncedOptimistic = nextComments.filter(
+                  (pc) =>
+                    pc.isOptimistic &&
+                    !merged.some(
+                      (mc) =>
+                        mc.content === pc.content && Boolean(mc.isInternal) === Boolean(pc.isInternal)
+                    )
+                );
+                const candidate = [...merged, ...unsyncedOptimistic];
+                const commentsEqual =
+                  nextComments.length === candidate.length &&
+                  nextComments.every(
+                    (pc, i) =>
+                      String(pc.backendId || pc.id) ===
+                        String(candidate[i].backendId || candidate[i].id) &&
+                      pc.content === candidate[i].content
+                  );
+                if (!commentsEqual) {
+                  nextComments = candidate;
+                  changed = true;
+                }
+              }
+
+              if (mappedTicket) {
+                const metaChanged =
+                  t.status !== mappedTicket.status ||
+                  t.priority !== mappedTicket.priority ||
+                  (t.assignee || null) !== (mappedTicket.assignee || null) ||
+                  Boolean(t.isBreached) !== Boolean(mappedTicket.isBreached);
+                if (metaChanged) {
+                  changed = true;
+                  return {
+                    ...t,
+                    status: mappedTicket.status,
+                    priority: mappedTicket.priority,
+                    priorityCode: mappedTicket.priorityCode,
+                    assignee: mappedTicket.assignee,
+                    assigneeId: mappedTicket.assigneeId,
+                    assignedTo: mappedTicket.assignedTo,
+                    slaResolution: mappedTicket.slaResolution,
+                    slaRemaining: mappedTicket.slaRemaining,
+                    slaNotice: mappedTicket.slaNotice,
+                    isBreached: mappedTicket.isBreached,
+                    updatedAt: mappedTicket.updatedAt,
+                    comments: nextComments,
+                  };
+                }
+              }
+
+              if (changed) {
+                return { ...t, comments: nextComments };
+              }
+              return t;
+            });
+
+            return changed ? { tickets: nextTickets } : state;
+          });
+        } catch {
+          // Silent background delta check
+        }
+      },
+
+      // Apply incoming WebSocket, SSE, or BroadcastChannel realtime event immediately
+      applyRealtimeEvent: (ticketId, event) => {
+        if (!event) return;
+        set((state) => ({
+          tickets: state.tickets.map((t) => {
+            const matches =
+              t.id === ticketId ||
+              (event.ticketNumber && t.id === event.ticketNumber) ||
+              (t.backendId && event.ticketId && String(t.backendId) === String(event.ticketId));
+            if (!matches) return t;
+
+            if (event.eventType === 'COMMENT_ADDED' && event.comment) {
+              const incoming = mapBackendCommentToUi(event.comment);
+              return {
+                ...t,
+                comments: upsertCommentDeduplicated(t.comments, incoming),
+                updatedAt: incoming.createdAt || t.updatedAt,
+              };
+            }
+
+            if (event.eventType === 'LOCAL_COMMENT_ADDED' && event.comment) {
+              return {
+                ...t,
+                status: event.nextStatus || t.status,
+                comments: upsertCommentDeduplicated(t.comments, event.comment),
+                updatedAt: event.comment.createdAt || t.updatedAt,
+              };
+            }
+
+            if (event.eventType === 'TICKET_UPDATED' && event.ticket) {
+              const mapped = mapBackendTicketToUi(event.ticket);
+              return {
+                ...t,
+                status: mapped.status,
+                priority: mapped.priority,
+                priorityCode: mapped.priorityCode,
+                assignee: mapped.assignee,
+                assigneeId: mapped.assigneeId,
+                assignedTo: mapped.assignedTo,
+                slaResolution: mapped.slaResolution,
+                slaRemaining: mapped.slaRemaining,
+                slaNotice: mapped.slaNotice,
+                isBreached: mapped.isBreached,
+                updatedAt: mapped.updatedAt,
+              };
+            }
+
+            if (event.eventType === 'LOCAL_TICKET_UPDATED' && event.patch) {
+              return {
+                ...t,
+                ...event.patch,
+              };
+            }
+
+            return t;
+          }),
+        }));
       },
 
       // Create ticket with real Backend PostgreSQL sync (falls back to local store if offline/mock)
@@ -760,10 +1005,23 @@ export const useTicketStore = create(
         return newTicket;
       },
 
-      // Update ticket status
+      // Update ticket status (enforces mandatory assignee before active processing)
       updateTicketStatus: (ticketId, newStatus) => {
         const { time, date, iso } = getCurrentTimestamp();
         const target = get().tickets.find((t) => t.id === ticketId);
+        const targetHasAssignee = Boolean((target?.assignee || target?.assignedTo || '').trim());
+        const requiresAssignee = [
+          'ASSIGNED',
+          'IN_PROGRESS',
+          'WAITING_USER',
+          'PENDING',
+          'RESOLVED',
+          'CLOSED',
+        ].includes(newStatus);
+
+        if (requiresAssignee && !targetHasAssignee) {
+          return false;
+        }
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -792,6 +1050,13 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        publishCrossTabTicketEvent({
+          eventType: 'LOCAL_TICKET_UPDATED',
+          ticketId,
+          backendId: target?.backendId || null,
+          patch: { status: newStatus, updatedAt: iso },
+        });
 
         if (target?.backendId && isBackendSession()) {
           const backendStatus = newStatus === 'WAITING_USER' ? 'PENDING' : newStatus;
@@ -837,6 +1102,17 @@ export const useTicketStore = create(
           }),
         }));
 
+        publishCrossTabTicketEvent({
+          eventType: 'LOCAL_TICKET_UPDATED',
+          ticketId,
+          backendId: target?.backendId || null,
+          patch: {
+            status: 'CANCELLED',
+            cancellationReason: reason || 'Người dùng đã hủy yêu cầu',
+            updatedAt: iso,
+          },
+        });
+
         if (target?.backendId && isBackendSession()) {
           ticketApi.updateTicketStatus(target.backendId, 'CANCELLED', reason || 'Người dùng hủy phiếu').catch(() => {});
         }
@@ -853,12 +1129,13 @@ export const useTicketStore = create(
             if (ticket.id !== ticketId) return ticket;
 
             if (!cleanAssignee) {
+              const revertToNew = ['ASSIGNED', 'IN_PROGRESS', 'WAITING_USER'].includes(ticket.status);
               return {
                 ...ticket,
                 assignee: null,
                 assigneeId: null,
                 assignedTo: null,
-                status: ticket.status === 'ASSIGNED' ? 'NEW' : ticket.status,
+                status: revertToNew ? 'NEW' : ticket.status,
                 updatedAt: iso,
                 history: [
                   ...(ticket.history || []),
@@ -898,6 +1175,29 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        publishCrossTabTicketEvent({
+          eventType: 'LOCAL_TICKET_UPDATED',
+          ticketId,
+          backendId: target?.backendId || null,
+          patch: cleanAssignee
+            ? {
+                assignee: cleanAssignee,
+                assigneeId: assigneeId || target?.assigneeId || null,
+                assignedTo: cleanAssignee,
+                status: target?.status === 'NEW' ? 'ASSIGNED' : target?.status,
+                updatedAt: iso,
+              }
+            : {
+                assignee: null,
+                assigneeId: null,
+                assignedTo: null,
+                status: ['ASSIGNED', 'IN_PROGRESS', 'WAITING_USER'].includes(target?.status)
+                  ? 'NEW'
+                  : target?.status,
+                updatedAt: iso,
+              },
+        });
 
         if (cleanAssignee) {
           useAdminStore.getState().addNotification({
@@ -969,6 +1269,10 @@ export const useTicketStore = create(
             ? `Đính kèm tệp tin: ${safeAttachments.map((f) => f.name).join(', ')}`
             : '');
 
+        const localCommentId = Date.now();
+        let createdCommentSnapshot = null;
+        let computedNextStatus = null;
+
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
             if (ticket.id !== ticketId) return ticket;
@@ -977,17 +1281,22 @@ export const useTicketStore = create(
             // Auto resume clock: If ticket was WAITING_USER and customer replies, switch back to IN_PROGRESS
             const nextStatus =
               ticket.status === 'WAITING_USER' && isCustomer ? 'IN_PROGRESS' : ticket.status;
+            computedNextStatus = nextStatus;
 
             const newComment = {
-              id: Date.now(),
+              id: localCommentId,
               author: comment.author || 'Bạn (Quản Trị / Kỹ Thuật)',
+              authorId: comment.authorId ?? null,
+              authorUsername: comment.authorUsername || '',
               role: comment.role || 'AGENT',
-              time: 'Vừa xong',
+              time,
               createdAt: iso,
               content: safeContent,
               isInternal: Boolean(comment.isInternal),
               attachments: safeAttachments,
+              isOptimistic: Boolean(ticket.backendId && isBackendSession()),
             };
+            createdCommentSnapshot = newComment;
 
             const attachmentNote =
               safeAttachments.length > 0 ? ` (đính kèm ${safeAttachments.length} tệp)` : '';
@@ -1024,20 +1333,47 @@ export const useTicketStore = create(
         }
 
         const target = get().tickets.find((t) => t.id === ticketId);
+        if (createdCommentSnapshot) {
+          publishCrossTabTicketEvent({
+            eventType: 'LOCAL_COMMENT_ADDED',
+            ticketId,
+            backendId: target?.backendId || null,
+            comment: createdCommentSnapshot,
+            nextStatus: computedNextStatus,
+          });
+        }
         if (target?.backendId && isBackendSession() && safeContent) {
           ticketApi
             .addComment(target.backendId, {
               content: safeContent,
               isInternal: Boolean(comment.isInternal),
             })
+            .then((res) => {
+              const saved = res?.data || res;
+              if (!saved?.id && !saved?.createdAt) return;
+              const mappedSaved = mapBackendCommentToUi(saved);
+              set((state) => ({
+                tickets: state.tickets.map((t) => {
+                  if (t.id !== ticketId) return t;
+                  return {
+                    ...t,
+                    comments: upsertCommentDeduplicated(t.comments, mappedSaved),
+                  };
+                }),
+              }));
+            })
             .catch(() => {});
         }
       },
 
-      // Resolve ticket with mandatory cause and solution
+      // Resolve ticket with mandatory cause, solution, and assigned handler
       resolveTicket: (ticketId, resolutionReason, solutionText) => {
         const { time, date, iso } = getCurrentTimestamp();
         const target = get().tickets.find((t) => t.id === ticketId);
+        const targetHasAssignee = Boolean((target?.assignee || target?.assignedTo || '').trim());
+        if (!targetHasAssignee) {
+          return false;
+        }
 
         set((state) => ({
           tickets: state.tickets.map((ticket) => {
@@ -1067,6 +1403,18 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        publishCrossTabTicketEvent({
+          eventType: 'LOCAL_TICKET_UPDATED',
+          ticketId,
+          backendId: target?.backendId || null,
+          patch: {
+            status: 'RESOLVED',
+            resolutionReason: resolutionReason || target?.resolutionReason || '',
+            solutionText: solutionText || target?.solutionText || '',
+            updatedAt: iso,
+          },
+        });
 
         if (target?.backendId && isBackendSession()) {
           const note = `Nguyên nhân: ${resolutionReason || 'Đã kiểm tra'}. Giải pháp: ${solutionText || 'Đã khắc phục'}`;
@@ -1126,6 +1474,18 @@ export const useTicketStore = create(
           });
         }
 
+        publishCrossTabTicketEvent({
+          eventType: 'LOCAL_TICKET_UPDATED',
+          ticketId,
+          backendId: target?.backendId || null,
+          patch: {
+            status: 'IN_PROGRESS',
+            reopenCount: nextReopenCount,
+            isEscalatedToManager: willEscalate,
+            updatedAt: iso,
+          },
+        });
+
         if (target?.backendId && isBackendSession()) {
           ticketApi.updateTicketStatus(target.backendId, 'IN_PROGRESS', `Mở lại phiếu: ${reason || ''}`).catch(() => {});
           if (willEscalate) {
@@ -1171,6 +1531,18 @@ export const useTicketStore = create(
             };
           }),
         }));
+
+        publishCrossTabTicketEvent({
+          eventType: 'LOCAL_TICKET_UPDATED',
+          ticketId,
+          backendId: target?.backendId || null,
+          patch: {
+            status: 'CLOSED',
+            rating,
+            feedback: feedback || '',
+            updatedAt: iso,
+          },
+        });
 
         if (target?.backendId && isBackendSession()) {
           ticketApi
@@ -1230,7 +1602,7 @@ export const useTicketStore = create(
 // Cross-tab sync: keep tickets updated across tabs in the same browser automatically
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key === 'helpdesk_tickets_store') {
+    if (e.key === 'helpdesk_tickets_store' || e.key === null) {
       useTicketStore.persist.rehydrate();
     }
   });

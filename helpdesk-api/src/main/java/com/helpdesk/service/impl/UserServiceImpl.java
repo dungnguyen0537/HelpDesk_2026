@@ -64,6 +64,14 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional
     public UserResponse createUser(CreateUserRequest request) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean isAdmin = auth == null || auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+        UserRole targetRole = request.getRole() != null ? request.getRole() : UserRole.CUSTOMER;
+        if (!isAdmin && (targetRole == UserRole.ADMIN || targetRole == UserRole.MANAGER)) {
+            throw new ForbiddenException("Trưởng bộ phận chỉ được phép tạo tài khoản Kỹ thuật viên hoặc Cán bộ / Nhân viên");
+        }
+
         String cleanUsername = request.getUsername().trim();
         String cleanEmail = request.getEmail().trim().toLowerCase();
 
@@ -118,11 +126,16 @@ public class UserServiceImpl implements UserService {
 
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         boolean isSelf = auth != null && user.getUsername().equalsIgnoreCase(auth.getName());
-        boolean isAdminOrManager = auth == null || auth.getAuthorities().stream()
-                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()) || "ROLE_MANAGER".equals(a.getAuthority()));
+        boolean isAdmin = auth == null || auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+        boolean isAdminOrManager = isAdmin || auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_MANAGER".equals(a.getAuthority()));
 
         if (!isAdminOrManager && !isSelf) {
             throw new ForbiddenException("Bạn không có quyền cập nhật thông tin của người dùng khác");
+        }
+        if (!isAdmin && !isSelf && (user.getRole() == UserRole.ADMIN || user.getRole() == UserRole.MANAGER)) {
+            throw new ForbiddenException("Trưởng bộ phận không có quyền chỉnh sửa tài khoản Quản trị viên hoặc Quản lý khác");
         }
 
         if (request.getEmail() != null && !request.getEmail().isBlank()) {
@@ -163,6 +176,10 @@ public class UserServiceImpl implements UserService {
             }
             if (isSelf && request.getRole() != user.getRole()) {
                 throw new BadRequestException("Không thể tự thay đổi vai trò của tài khoản đang đăng nhập");
+            }
+            if (!isAdmin && request.getRole() != user.getRole()
+                    && (request.getRole() == UserRole.ADMIN || request.getRole() == UserRole.MANAGER)) {
+                throw new ForbiddenException("Chỉ Quản trị viên hệ thống mới có quyền cấp vai trò Quản lý hoặc Quản trị viên");
             }
             user.setRole(request.getRole());
             if (request.getRole() == UserRole.AGENT && agentProfileRepository.findByUserId(user.getId()).isEmpty()) {

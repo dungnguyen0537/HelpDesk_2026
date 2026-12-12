@@ -11,15 +11,18 @@ import com.helpdesk.dto.ticket.TicketResponse;
 import com.helpdesk.dto.ticket.UpdateTicketPriorityRequest;
 import com.helpdesk.dto.ticket.UpdateTicketStatusRequest;
 import com.helpdesk.service.DashboardService;
+import com.helpdesk.service.TicketRealtimeService;
 import com.helpdesk.service.TicketService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -33,6 +36,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.List;
 
@@ -44,6 +48,7 @@ public class TicketController {
 
     private final TicketService ticketService;
     private final DashboardService dashboardService;
+    private final TicketRealtimeService ticketRealtimeService;
 
     @PostMapping
     @Operation(summary = "Tạo mới ticket yêu cầu hỗ trợ")
@@ -159,5 +164,17 @@ public class TicketController {
             @AuthenticationPrincipal UserDetails userDetails) {
         List<TicketCommentResponse> response = ticketService.getCommentsByTicketId(id, userDetails.getUsername());
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping(value = "/{id}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @Operation(summary = "Luồng Server-Sent Events (SSE) đẩy tin nhắn và cập nhật ticket theo thời gian thực")
+    public SseEmitter streamTicketEvents(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails,
+            HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-cache, no-transform");
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Connection", "keep-alive");
+        return ticketRealtimeService.subscribeSse(id, userDetails.getUsername());
     }
 }
