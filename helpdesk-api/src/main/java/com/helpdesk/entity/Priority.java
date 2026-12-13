@@ -33,6 +33,14 @@ public class Priority {
     @Builder.Default
     private String colorHex = "#707070";
 
+    @Column(name = "warning_threshold_percent", nullable = false)
+    @Builder.Default
+    private Integer warningThresholdPercent = 20;
+
+    @Column(name = "is_default", nullable = false)
+    @Builder.Default
+    private Boolean isDefault = false;
+
     @Column(name = "description", columnDefinition = "TEXT")
     private String description;
 

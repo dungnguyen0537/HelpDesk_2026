@@ -249,12 +249,18 @@ Toàn bộ CSDL được quản lý phiên bản tự động bằng Flyway (`V1
 10. **`ticket_history`**: Nhật ký kiểm toán audit log chi tiết từng thao tác thay đổi.
 11. **`escalation_rules`**: Cấu hình các điều kiện kích hoạt leo thang sự cố trễ hạn.
 12. **`feedback`**: Điểm số CSAT (1-5 sao) và nhận xét của khách hàng.
-13. **`knowledge_base`**: Bài viết giải pháp kỹ thuật, câu hỏi thường gặp FAQ, số lượt xem.
+13. **`knowledge_base`**: Bài viết giải pháp kỹ thuật, câu hỏi thường gặp FAQ, trạng thái hiển thị `is_visible`.
 14. **`notifications`**: Thông báo đẩy nội bộ cho người dùng qua Web và WebSocket.
+15. **`roles`**: Danh mục 4 vai trò chuẩn của hệ thống (`ADMIN`, `MANAGER`, `AGENT`, `CUSTOMER`).
+16. **`permissions`**: Danh mục các quyền hạn chức năng theo phân hệ.
+17. **`role_permissions`**: Bảng trung gian ánh xạ quyền hạn cho từng vai trò.
+18. **`article_ratings`**: Đánh giá mức độ hữu ích của bài viết Cơ sở tri thức theo từng người dùng.
+19. **`chatbot_sessions`**: Phiên hội thoại hỏi đáp của người dùng với Trợ lý ảo AI.
+20. **`chatbot_messages`**: Lịch sử tin nhắn chi tiết trong từng phiên hỏi đáp AI Chatbot.
 
-> **Tệp tin CSDL nguồn**: Toàn bộ script khởi tạo cấu trúc 14 bảng, ràng buộc khóa ngoại, indexes và dữ liệu mẫu (seed data) đã được đóng gói sẵn tại thư mục gốc của repository: [`helpdesk_db.sql`](helpdesk_db.sql). Có thể import trực tiếp vào PostgreSQL bằng lệnh:
+> **Tệp tin CSDL nguồn duy nhất (Consolidated Single SQL File)**: Toàn bộ script khởi tạo cấu trúc 20 bảng, ràng buộc khóa ngoại, indexes, dữ liệu mẫu (seed data) và chuẩn hóa dữ liệu được gộp thống nhất tại 1 tệp duy nhất: [`helpdesk-api/src/main/resources/db/migration/V1__init_schema.sql`](helpdesk-api/src/main/resources/db/migration/V1__init_schema.sql). Có thể chạy tự động qua Flyway (`SingleFileFlywayConfig`) hoặc import trực tiếp vào PostgreSQL bằng lệnh:
 > ```bash
-> psql -U helpdesk_user -d helpdesk_db -f helpdesk_db.sql
+> psql -U helpdesk_user -d helpdesk_db -f helpdesk-api/src/main/resources/db/migration/V1__init_schema.sql
 > ```
 
 ---

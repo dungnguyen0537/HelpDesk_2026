@@ -106,7 +106,9 @@ export default function ChatbotWidget() {
 
   const suggestions = isStaff
     ? [
-        'Thống kê phiếu đang mở & quá hạn SLA',
+        user?.role === 'AGENT'
+          ? 'Danh sách phiếu được giao cho tôi'
+          : 'Thống kê phiếu đang mở & quá hạn SLA',
         'Hướng dẫn cấu hình VPN FortiClient',
         'Xử lý máy in văn phòng báo Offline',
         'Phân quyền 4 vai trò trong hệ thống',
@@ -222,7 +224,7 @@ export default function ChatbotWidget() {
 
   const handleCreateTicketRedirect = () => {
     setIsOpen(false);
-    if (user?.role === 'CUSTOMER') {
+    if (user?.role === 'CUSTOMER' || user?.role === 'AGENT') {
       navigate('/portal/create-ticket');
     } else {
       navigate('/tickets/new');

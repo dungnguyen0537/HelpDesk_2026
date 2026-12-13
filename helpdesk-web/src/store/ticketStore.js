@@ -1291,6 +1291,13 @@ export const useTicketStore = create(
 
       // Assign technician (supports unassigning cleanly when assigneeName is empty & serializes before status updates)
       assignTicket: (ticketId, assigneeName, assigneeId = null) => {
+        const currentRole = useAuthStore.getState().user?.role;
+        if (currentRole === 'CUSTOMER' || currentRole === 'AGENT') {
+          return Promise.resolve({
+            ok: false,
+            error: 'Chỉ Quản lý hoặc Quản trị viên mới có quyền phân công phiếu hỗ trợ.',
+          });
+        }
         const { time, date, iso } = getCurrentTimestamp();
         const cleanAssignee = (assigneeName || '').trim();
         const target = get().tickets.find((t) => t.id === ticketId);

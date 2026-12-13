@@ -41,6 +41,9 @@ public class TicketHistory {
     @Column(name = "action", nullable = false, length = 50)
     private TicketHistoryAction action;
 
+    @Column(name = "note", columnDefinition = "TEXT")
+    private String note;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;

@@ -12,6 +12,7 @@ import {
 import Breadcrumbs from './Breadcrumbs';
 import { useAuthStore } from '../../store/authStore';
 import { useAdminStore } from '../../store/adminStore';
+import { useTicketStore } from '../../store/ticketStore';
 import { formatTimeAgo } from '../../utils/formatters';
 import { isBackendSession } from '../../api/axiosClient';
 import { authApi } from '../../api/authApi';
@@ -19,6 +20,7 @@ import { authApi } from '../../api/authApi';
 export default function Header({ onOpenMobileSidebar }) {
   const { user, logout } = useAuthStore();
   const { notifications, markNotificationAsRead, markAllNotificationsAsRead } = useAdminStore();
+  const allTickets = useTicketStore((state) => state.tickets);
   const navigate = useNavigate();
   const location = useLocation();
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -36,7 +38,23 @@ export default function Header({ onOpenMobileSidebar }) {
   const notifRef = useRef(null);
   const profileRef = useRef(null);
 
-  const unreadCount = (notifications || []).filter((n) => !n.isRead).length;
+  const visibleNotifications = React.useMemo(() => {
+    const list = notifications || [];
+    if (user?.role !== 'AGENT') return list;
+    const assignedTicketIds = new Set(
+      (allTickets || [])
+        .filter((t) => {
+          if (t.assigneeId && user?.id && Number(t.assigneeId) === Number(user.id)) return true;
+          const uName = (user?.fullName || '').toLowerCase().trim();
+          const tAssignee = (t.assignee || t.assignedTo || '').split('(')[0].toLowerCase().trim();
+          return Boolean(uName && tAssignee && uName === tAssignee);
+        })
+        .map((t) => t.id)
+    );
+    return list.filter((n) => !n.ticketId || assignedTicketIds.has(n.ticketId));
+  }, [notifications, allTickets, user]);
+
+  const unreadCount = visibleNotifications.filter((n) => !n.isRead).length;
 
   // Close open dropdowns on route changes
   useEffect(() => {
@@ -164,8 +182,8 @@ export default function Header({ onOpenMobileSidebar }) {
                 )}
               </div>
               <div className="max-h-64 overflow-y-auto divide-y divide-slate-50">
-                {(notifications || []).length > 0 ? (
-                  (notifications || []).map((n) => (
+                {visibleNotifications.length > 0 ? (
+                  visibleNotifications.map((n) => (
                     <div
                       key={n.id}
                       onClick={() => {

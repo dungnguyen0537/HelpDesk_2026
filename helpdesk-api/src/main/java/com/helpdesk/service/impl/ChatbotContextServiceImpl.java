@@ -66,6 +66,7 @@ public class ChatbotContextServiceImpl implements ChatbotContextService {
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
 
         boolean isCustomer = currentUser.getRole() == UserRole.CUSTOMER;
+        boolean isAgent = currentUser.getRole() == UserRole.AGENT;
         String safeQuery = query != null ? query.trim() : "";
 
         long totalScopedTickets;
@@ -95,6 +96,32 @@ public class ChatbotContextServiceImpl implements ChatbotContextService {
                     .filter(t -> Boolean.TRUE.equals(t.getSlaResolutionBreached()) || Boolean.TRUE.equals(t.getSlaResponseBreached()))
                     .count();
             candidateTickets.addAll(myTickets);
+        } else if (isAgent) {
+            Page<Ticket> assignedPage = ticketRepository.findByAssigneeId(
+                    currentUser.getId(),
+                    PageRequest.of(0, 50, Sort.by(Sort.Direction.DESC, "createdAt"))
+            );
+            List<Ticket> assignedTickets = (assignedPage != null && assignedPage.getContent() != null)
+                    ? assignedPage.getContent()
+                    : List.of();
+            totalScopedTickets = assignedPage != null ? assignedPage.getTotalElements() : assignedTickets.size();
+            openTickets = assignedTickets.stream()
+                    .filter(t -> t.getStatus() == TicketStatus.ASSIGNED || t.getStatus() == TicketStatus.PENDING)
+                    .count();
+            inProgressTickets = assignedTickets.stream().filter(t -> t.getStatus() == TicketStatus.IN_PROGRESS).count();
+            waitingUserTickets = assignedTickets.stream().filter(t -> t.getStatus() == TicketStatus.PENDING).count();
+            resolvedTickets = assignedTickets.stream()
+                    .filter(t -> t.getStatus() == TicketStatus.RESOLVED || t.getStatus() == TicketStatus.CLOSED)
+                    .count();
+            slaBreachedTickets = assignedTickets.stream()
+                    .filter(t -> Boolean.TRUE.equals(t.getSlaResolutionBreached()) || Boolean.TRUE.equals(t.getSlaResponseBreached()))
+                    .count();
+            myAssignedActiveTickets = assignedTickets.stream()
+                    .filter(t -> t.getStatus() == TicketStatus.ASSIGNED
+                            || t.getStatus() == TicketStatus.IN_PROGRESS
+                            || t.getStatus() == TicketStatus.PENDING)
+                    .count();
+            candidateTickets.addAll(assignedTickets);
         } else {
             totalScopedTickets = ticketRepository.count();
             unassignedNewTickets = ticketRepository.countByStatus(TicketStatus.NEW);

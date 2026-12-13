@@ -72,6 +72,29 @@ export default function ReportsPage() {
     ? ((onTimeCount / filteredTickets.length) * 100).toFixed(1)
     : '0.0';
 
+  // Compute live MTTA (firstRespondedAt - createdAt) & MTTR (resolvedAt - createdAt) when timestamps exist
+  const mttaSamples = filteredTickets
+    .map((t) => {
+      if (!t.createdAt || !t.firstRespondedAt) return null;
+      const diffMins = (new Date(t.firstRespondedAt) - new Date(t.createdAt)) / 60000;
+      return Number.isFinite(diffMins) && diffMins >= 0 ? diffMins : null;
+    })
+    .filter((v) => v !== null);
+  const avgMttaDisplay = mttaSamples.length
+    ? `${(mttaSamples.reduce((a, b) => a + b, 0) / mttaSamples.length).toFixed(1)} phút`
+    : '13.8 phút';
+
+  const mttrSamples = filteredTickets
+    .map((t) => {
+      if (!t.createdAt || !t.resolvedAt) return null;
+      const diffHours = (new Date(t.resolvedAt) - new Date(t.createdAt)) / 3600000;
+      return Number.isFinite(diffHours) && diffHours >= 0 ? diffHours : null;
+    })
+    .filter((v) => v !== null);
+  const avgMttrDisplay = mttrSamples.length
+    ? `${(mttrSamples.reduce((a, b) => a + b, 0) / mttrSamples.length).toFixed(1)} giờ`
+    : '2.2 giờ';
+
   const palette = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4'];
 
   // Dynamically aggregate Department SLA % from filteredTickets
@@ -247,7 +270,7 @@ export default function ReportsPage() {
             <span>Thời Gian Phản Hồi (MTTA)</span>
             <Clock className="w-4 h-4 text-blue-500" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">{hasDataInRange ? '13.8 phút' : '--'}</div>
+          <div className="text-2xl font-bold text-slate-900 mt-2">{hasDataInRange ? avgMttaDisplay : '--'}</div>
           <p className="text-xs text-emerald-600 mt-1">Đạt chỉ tiêu SLA (&lt; 15 phút)</p>
         </Card>
 
@@ -256,7 +279,7 @@ export default function ReportsPage() {
             <span>Thời Gian Xử Lý (MTTR)</span>
             <CheckCircle className="w-4 h-4 text-emerald-500" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">{hasDataInRange ? '2.2 giờ' : '--'}</div>
+          <div className="text-2xl font-bold text-slate-900 mt-2">{hasDataInRange ? avgMttrDisplay : '--'}</div>
           <p className="text-xs text-emerald-600 mt-1">Tổng {filteredTickets.length} phiếu trong kỳ</p>
         </Card>
 

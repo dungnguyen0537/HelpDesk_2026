@@ -45,8 +45,15 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
     {
       title: 'YÊU CẦU & SỰ CỐ',
       items: [
-        { label: 'Danh sách phiếu', path: '/tickets', icon: Ticket, badge: activeTicketCount || undefined },
-        { label: 'Tạo phiếu mới', path: '/tickets/new', icon: PlusCircle },
+        {
+          label: role === 'AGENT' ? 'Phiếu được giao' : 'Danh sách phiếu',
+          path: '/tickets',
+          icon: Ticket,
+          badge: (role === 'AGENT' ? myAssignedActiveCount : activeTicketCount) || undefined,
+        },
+        ...(role === 'ADMIN' || role === 'MANAGER'
+          ? [{ label: 'Tạo phiếu mới', path: '/tickets/new', icon: PlusCircle }]
+          : []),
         { label: 'Cơ sở tri thức', path: '/knowledge-base', icon: BookOpen },
       ],
     },

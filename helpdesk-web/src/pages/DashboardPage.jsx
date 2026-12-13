@@ -17,6 +17,7 @@ import Card from '../components/common/Card';
 import Button from '../components/common/Button';
 import Badge from '../components/common/Badge';
 import { useTicketStore } from '../store/ticketStore';
+import { useAuthStore } from '../store/authStore';
 import {
   AreaChart,
   Area,
@@ -86,8 +87,21 @@ function buildLast7DaysBuckets(anchorDate, tickets) {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const tickets = useTicketStore((state) => state.tickets);
+  const rawTickets = useTicketStore((state) => state.tickets);
   const fetchTickets = useTicketStore((state) => state.fetchTickets);
+  const { user } = useAuthStore();
+  const isAgent = user?.role === 'AGENT';
+
+  const tickets = useMemo(() => {
+    if (!isAgent) return rawTickets;
+    return (rawTickets || []).filter((t) => {
+      if (!user) return false;
+      if (t.assigneeId && user.id && Number(t.assigneeId) === Number(user.id)) return true;
+      const fullName = (user.fullName || '').trim().toLowerCase();
+      const assigneeName = (t.assignee || t.assignedTo || '').split('(')[0].trim().toLowerCase();
+      return Boolean(fullName && assigneeName && assigneeName === fullName);
+    });
+  }, [rawTickets, isAgent, user]);
 
   useEffect(() => {
     fetchTickets();

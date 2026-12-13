@@ -364,7 +364,7 @@ class ApiHardeningUnitTest {
         }
 
         @Test
-        void roleHierarchy_agentCanSelfClaimOnly_whileManagerCanDispatchAndUnassign() {
+        void roleHierarchy_agentStrictlyScopedToAssignedTickets_whileManagerAndAdminDispatch() {
             User customer = User.builder().id(5L).username("customer").role(UserRole.CUSTOMER).isActive(true).build();
             User agent1 = User.builder().id(3L).username("agent").fullName("Trần Văn Bình").role(UserRole.AGENT).isActive(true).build();
             User agent2 = User.builder().id(4L).username("agent2").fullName("Lê Văn Cường").role(UserRole.AGENT).isActive(true).build();
@@ -380,26 +380,52 @@ class ApiHardeningUnitTest {
 
             when(ticketRepository.findById(55L)).thenReturn(Optional.of(ticket));
             when(userRepository.findByUsername("agent")).thenReturn(Optional.of(agent1));
+            when(userRepository.findByUsername("agent2")).thenReturn(Optional.of(agent2));
             when(userRepository.findByUsername("manager")).thenReturn(Optional.of(manager));
 
-            // Agent cannot assign to another agent or unassign
+            // Agent CANNOT assign, self-claim, unassign, or view/update unassigned tickets
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(3L).build(), "agent")
+            );
             assertThrows(ForbiddenException.class, () ->
                     ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(4L).build(), "agent")
             );
             assertThrows(ForbiddenException.class, () ->
-                    ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(null).build(), "agent")
+                    ticketService.getTicketById(55L, "agent")
+            );
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.updateStatus(55L, UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(), "agent")
             );
 
-            // Agent CAN self-claim
+            // Manager assigns ticket to agent1 -> status moves to ASSIGNED
             when(userRepository.findById(3L)).thenReturn(Optional.of(agent1));
             when(ticketRepository.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
-            TicketResponse selfClaimed = ticketService.assignTicket(
+            TicketResponse assignedToAgent1 = ticketService.assignTicket(
                     55L,
                     AssignTicketRequest.builder().assigneeId(3L).build(),
+                    "manager"
+            );
+            assertEquals(TicketStatus.ASSIGNED, assignedToAgent1.getStatus());
+            assertEquals(3L, assignedToAgent1.getAssignee().getId());
+
+            // Now agent1 CAN view and accept (IN_PROGRESS), while agent2 is strictly blocked
+            assertNotNull(ticketService.getTicketById(55L, "agent"));
+            assertThrows(ForbiddenException.class, () -> ticketService.getTicketById(55L, "agent2"));
+
+            TicketResponse accepted = ticketService.updateStatus(
+                    55L,
+                    UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
                     "agent"
             );
-            assertEquals(TicketStatus.ASSIGNED, selfClaimed.getStatus());
-            assertEquals(3L, selfClaimed.getAssignee().getId());
+            assertEquals(TicketStatus.IN_PROGRESS, accepted.getStatus());
+
+            // Agent1 still CANNOT change ticket priority or close/cancel directly
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.updatePriority(55L, UpdateTicketPriorityRequest.builder().priorityCode("URGENT").build(), "agent")
+            );
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.updateStatus(55L, UpdateTicketStatusRequest.builder().status(TicketStatus.CLOSED).build(), "agent")
+            );
 
             // Manager CAN reassign to agent2 and unassign
             when(userRepository.findById(4L)).thenReturn(Optional.of(agent2));
@@ -409,6 +435,8 @@ class ApiHardeningUnitTest {
                     "manager"
             );
             assertEquals(4L, reassigned.getAssignee().getId());
+            assertThrows(ForbiddenException.class, () -> ticketService.getTicketById(55L, "agent"));
+            assertNotNull(ticketService.getTicketById(55L, "agent2"));
 
             TicketResponse unassigned = ticketService.assignTicket(
                     55L,

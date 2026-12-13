@@ -43,6 +43,10 @@ public class KnowledgeBase {
     @Builder.Default
     private KnowledgeBaseStatus status = KnowledgeBaseStatus.DRAFT;
 
+    @Column(name = "is_visible", nullable = false)
+    @Builder.Default
+    private Boolean isVisible = true;
+
     @Column(name = "view_count", nullable = false)
     @Builder.Default
     private Integer viewCount = 0;

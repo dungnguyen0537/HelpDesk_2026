@@ -62,7 +62,7 @@ const ROLE_PERMISSION_RULES = {
   MANAGER:
     'Được phép TRA CỨU (chỉ đọc) hàng đợi ticket, tiến độ SLA, điều phối phân công kỹ thuật viên, báo cáo hiệu suất và quy trình duyệt tài khoản Nhân viên/Kỹ thuật viên KHI NGƯỜI DÙNG CHỦ ĐỘNG HỎI. Không có quyền chỉnh sửa cấu trúc Phòng ban / Danh mục / Chính sách SLA gốc của Admin.',
   AGENT:
-    'Được phép TRA CỨU (chỉ đọc) hàng đợi ticket kỹ thuật, phiếu được giao, quy định SLA và tài liệu Cơ sở tri thức KHI NGƯỜI DÙNG CHỦ ĐỘNG HỎI. Không có quyền quản trị tài khoản người dùng, báo cáo quản lý hoặc cấu hình hệ thống.',
+    'CHỈ ĐƯỢC PHÉP tra cứu (chỉ đọc) các phiếu hỗ trợ đã được Quản lý / Admin phân công trực tiếp cho chính tài khoản Kỹ thuật viên này, quy định SLA và tài liệu Cơ sở tri thức KHI NGƯỜI DÙNG CHỦ ĐỘNG HỎI. TUYỆT ĐỐI KHÔNG tiết lộ danh sách phiếu chưa phân công toàn hệ thống, phiếu của kỹ thuật viên khác, quản trị tài khoản hoặc báo cáo quản lý.',
   CUSTOMER:
     'CHỈ ĐƯỢC PHÉP tra cứu các phiếu do chính tài khoản này khởi tạo, tài liệu hướng dẫn Cơ sở tri thức công khai, thời gian cam kết SLA chung và thao tác trên Cổng thông tin (/portal). TUYỆT ĐỐI CẤM tiết lộ tổng số phiếu hệ thống, danh sách phiếu của người khác, hàng đợi chưa phân công, ghi chú nội bộ kỹ thuật hoặc dữ liệu quản trị.',
 };
@@ -111,8 +111,24 @@ const tokenizeQuery = (raw = '') => {
 
 const isTicketVisibleToUser = (ticket, user) => {
   if (!ticket || !user) return false;
-  if (user.role === 'ADMIN' || user.role === 'MANAGER' || user.role === 'AGENT') {
+  if (user.role === 'ADMIN' || user.role === 'MANAGER') {
     return true;
+  }
+  if (user.role === 'AGENT') {
+    if (
+      ticket.assigneeId != null &&
+      user.id != null &&
+      (!isBackendSession() || ticket.backendId != null) &&
+      Number(ticket.assigneeId) === Number(user.id)
+    ) {
+      return true;
+    }
+    const uName = (user.fullName || '').toLowerCase().trim();
+    const tAssignee = String(ticket.assignee || ticket.assignedTo || '')
+      .split('(')[0]
+      .toLowerCase()
+      .trim();
+    return Boolean(uName && tAssignee && uName === tAssignee);
   }
   if (
     ticket.creatorId != null &&
@@ -360,6 +376,12 @@ export async function gatherGroundedContext(userQuery = '', preclassifiedIntent 
         const currentFullName = normalizeVi(user?.fullName || '');
         const dtCreatorNorm = normalizeVi(dt.creatorName || '');
         if (currentFullName && dtCreatorNorm && currentFullName !== dtCreatorNorm) {
+          return;
+        }
+      } else if (role === 'AGENT') {
+        const currentFullName = normalizeVi(user?.fullName || '');
+        const dtAssigneeNorm = normalizeVi(String(dt.assigneeName || '').split('(')[0]);
+        if (!dtAssigneeNorm || dtAssigneeNorm === 'chua phan cong' || (currentFullName && dtAssigneeNorm !== currentFullName)) {
           return;
         }
       }
@@ -705,6 +727,9 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
     const targetCode = intent.ticketCode;
     const found = ctx.allScopedTickets.find((t) => String(t.code).toUpperCase() === targetCode);
     if (!found) {
+      if (ctx.role === 'AGENT') {
+        return `Không tìm thấy phiếu mã **${targetCode}** trong danh sách phiếu được phân công cho bạn (**${ROLE_LABELS.AGENT}**). Theo quy định phân quyền, Nhân viên phụ trách chỉ được xem và xử lý các phiếu đã được Quản lý / Admin giao trực tiếp tại [Phiếu được giao](/tickets).`;
+      }
       return `Không tìm thấy phiếu mã **${targetCode}** trong phạm vi quyền truy cập tài khoản của bạn (${
         ROLE_LABELS[ctx.role] || ctx.role
       }). Nếu bạn là Cán bộ / Nhân viên, hệ thống chỉ cho phép tra cứu các phiếu do chính tài khoản của bạn khởi tạo tại [Danh sách phiếu của tôi](/portal/my-tickets).`;
@@ -746,6 +771,26 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
       ].join('\n');
     }
 
+    if (ctx.role === 'AGENT' && intent.asksSystemWideStats) {
+      return `Tài khoản của bạn đang ở vai trò **${ROLE_LABELS.AGENT}**, chỉ có quyền xem và xử lý các phiếu được Quản lý / Admin phân công trực tiếp cho mình (không có quyền xem toàn bộ hàng đợi chưa phân công hoặc phiếu của nhân sự khác).\n- Bạn hiện có **${ctx.kpis.total}** phiếu được giao, xem chi tiết tại [Phiếu được giao](/tickets).`;
+    }
+    if (ctx.role === 'AGENT') {
+      const assignedOpenList = ctx.allScopedTickets
+        .filter((t) => !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status))
+        .slice(0, 5)
+        .map(
+          (t) =>
+            `- [${t.code}](${ticketBaseRoute}/${t.code}): **${t.title}** — ${
+              STATUS_LABELS[t.status] || t.status
+            } | Ưu tiên: **${t.priority}**${t.isBreached ? ' (Quá hạn SLA)' : ''}`
+        );
+      return [
+        `Phiếu được phân công cho **${ctx.user?.fullName || 'bạn'}** (${ROLE_LABELS.AGENT}):`,
+        `- **Tổng phiếu được giao**: ${ctx.kpis.total} | **Đang xử lý**: ${ctx.kpis.inProgress} | **Chờ người dùng**: ${ctx.kpis.waitingUser} | **Quá hạn SLA**: ${ctx.kpis.breached}`,
+        ...(assignedOpenList.length > 0 ? ['Các phiếu đang phụ trách:', ...assignedOpenList] : ['Hiện không có phiếu đang mở nào chờ bạn xử lý.']),
+        `Xem chi tiết tại [Phiếu được giao](/tickets).`,
+      ].join('\n');
+    }
     const urgentList = ctx.allScopedTickets
       .filter((t) => !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status))
       .slice(0, 5)
@@ -774,7 +819,7 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
       'Hệ thống HelpDesk phân quyền theo **4 vai trò độc lập (RBAC)**:',
       '- **1. Quản trị viên Hệ thống (ADMIN)**: Toàn quyền cấu hình Người dùng, Phòng ban, Danh mục sự cố, Chính sách SLA, xem Báo cáo SLA và điều phối/xử lý mọi Ticket.',
       '- **2. Quản lý / Trưởng bộ phận (MANAGER)**: Điều phối, phân công hoặc thu hồi Ticket; điều chỉnh mức ưu tiên SLA; giám sát leo thang P1; xem Báo cáo hiệu suất (/reports); phê duyệt tài khoản tự đăng ký và tạo tài khoản Nhân viên / Kỹ thuật viên (/admin/users).',
-      '- **3. Kỹ thuật viên (AGENT)**: Tự nhận hoặc xử lý phiếu được giao; trao đổi công khai và viết ghi chú nội bộ; tạm dừng SLA khi chờ khách hàng; ghi nhận nguyên nhân & giải pháp; xuất bản bài viết Cơ sở tri thức (/knowledge-base).',
+      '- **3. Kỹ thuật viên / Nhân viên phụ trách (AGENT)**: Chỉ xem, trao đổi và xử lý các phiếu được Quản lý hoặc Admin phân công cho mình; tạm dừng SLA khi chờ phản hồi người dùng; ghi nhận nguyên nhân & giải pháp; quản lý bài viết Cơ sở tri thức (/knowledge-base).',
       '- **4. Cán bộ / Nhân viên (CUSTOMER)**: Sử dụng Cổng tự phục vụ (/portal), tra cứu FAQ, chỉ xem được phiếu do chính mình tạo, phản hồi/đính kèm tệp, hủy phiếu khi chưa tiếp nhận, mở lại phiếu và đánh giá CSAT khi đóng phiếu.',
     ].join('\n');
   }

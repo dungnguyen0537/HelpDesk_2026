@@ -58,6 +58,10 @@ public class TicketRealtimeService {
             if (ticket.getCreator() == null || !ticket.getCreator().getId().equals(user.getId())) {
                 throw new ForbiddenException("Bạn không có quyền theo dõi luồng trao đổi của ticket này");
             }
+        } else if (user.getRole() == UserRole.AGENT) {
+            if (ticket.getAssignee() == null || !ticket.getAssignee().getId().equals(user.getId())) {
+                throw new ForbiddenException("Nhân viên phụ trách chỉ được theo dõi luồng trao đổi của phiếu được phân công cho mình");
+            }
         }
         return user;
     }

@@ -94,7 +94,7 @@ const STAFF_CANNED_RESPONSES = [
   },
 ];
 
-const MAX_COMMENT_ATTACHMENTS = 3;
+const MAX_COMMENT_ATTACHMENTS = 5;
 const MAX_COMMENT_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export default function TicketDetailPage() {
@@ -305,10 +305,29 @@ export default function TicketDetailPage() {
     prevCommentCountRef.current = currentVisibleCommentCount;
   }, [currentVisibleCommentCount, id, activeCommentTab]);
 
-  // Enforce strict ownership check for CUSTOMER role (UC 2.6.3 Step 2.3)
-  const isTicketOwner = (() => {
+  // Enforce strict access control:
+  // - ADMIN / MANAGER: full access
+  // - AGENT: strictly only tickets assigned to them (UC06 / Section 2.6.6)
+  // - CUSTOMER: strictly only tickets created by them (UC03 / Section 2.6.3)
+  const hasTicketAccess = (() => {
     if (!ticket || !user) return false;
-    if (isStaff) return true;
+    if (isDispatcher) return true;
+    if (user.role === 'AGENT') {
+      if (
+        ticket.assigneeId &&
+        user.id &&
+        (!isBackendSession() || ticket.backendId) &&
+        Number(ticket.assigneeId) === Number(user.id)
+      ) {
+        return true;
+      }
+      const agentFullName = (user.fullName || '').toLowerCase().trim();
+      const tAssigneeBase = (ticket.assignee || ticket.assignedTo || '')
+        .split('(')[0]
+        .toLowerCase()
+        .trim();
+      return Boolean(agentFullName && tAssigneeBase && agentFullName === tAssigneeBase);
+    }
     if (
       ticket.creatorId &&
       user.id &&
@@ -340,7 +359,7 @@ export default function TicketDetailPage() {
     );
   }
 
-  if (!ticket || !isTicketOwner) {
+  if (!ticket || !hasTicketAccess) {
     return (
       <div className="max-w-2xl mx-auto py-16 text-center space-y-4">
         <h2 className="text-xl font-bold text-slate-800">
@@ -349,6 +368,8 @@ export default function TicketDetailPage() {
         <p className="text-xs text-slate-500">
           {!ticket
             ? 'Mã phiếu yêu cầu không tồn tại trong hệ thống.'
+            : user?.role === 'AGENT'
+            ? 'Nhân viên phụ trách chỉ được phép xem, trao đổi và xử lý các phiếu được Quản lý phân công cho mình.'
             : 'Người dùng chỉ được phép xem và trao đổi trên các phiếu do chính mình tạo.'}
         </p>
         <Button variant="primary" onClick={() => navigate(isStaff ? '/tickets' : '/portal/my-tickets')}>
@@ -485,24 +506,6 @@ export default function TicketDetailPage() {
       setAssigneeWarning(res.error || 'Không thể lưu phân công người phụ trách lên máy chủ.');
     } else if (backendMode) {
       showTimedSaveSuccess(`Đã phân công: ${matchedTech.value}`);
-    }
-  };
-
-  const handleSelfClaim = async () => {
-    if (!user?.fullName) return;
-    setAssigneeWarning('');
-    setIsSavingTicketMeta(true);
-    const selfId =
-      user.backendId ??
-      dynamicTechnicians.find((t) => t.value === user.fullName)?.id ??
-      user.id ??
-      null;
-    const res = await assignTicket(ticket.id, user.fullName, selfId);
-    setIsSavingTicketMeta(false);
-    if (res && res.ok === false) {
-      setAssigneeWarning(res.error || 'Không thể tự nhận phiếu trên máy chủ.');
-    } else if (backendMode) {
-      showTimedSaveSuccess(`Đã nhận phụ trách: ${user.fullName}`);
     }
   };
 
@@ -1655,12 +1658,12 @@ export default function TicketDetailPage() {
                   <>
                     <select
                       value={ticket.status}
-                      disabled={isSavingTicketMeta}
+                      disabled={isSavingTicketMeta || (!isDispatcher && isTicketClosedOrDone)}
                       onChange={(e) => handleStatusChange(e.target.value)}
                       className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500 disabled:opacity-60"
                     >
-                      <option value="NEW">Mới tạo (NEW)</option>
-                      <option value="ASSIGNED" disabled={!hasAssignee}>
+                      {isDispatcher && <option value="NEW">Mới tạo (NEW)</option>}
+                      <option value="ASSIGNED" disabled={!hasAssignee || !isDispatcher}>
                         Đã gán (ASSIGNED){!hasAssignee ? ' — Cần phân công trước' : ''}
                       </option>
                       <option value="IN_PROGRESS" disabled={!hasAssignee}>
@@ -1672,10 +1675,17 @@ export default function TicketDetailPage() {
                       <option value="RESOLVED" disabled={!hasAssignee}>
                         Đã giải quyết (RESOLVED){!hasAssignee ? ' — Cần phân công trước' : ''}
                       </option>
-                      <option value="CLOSED" disabled={!hasAssignee}>
-                        Đóng phiếu (CLOSED){!hasAssignee ? ' — Cần phân công trước' : ''}
-                      </option>
-                      <option value="CANCELLED">Đã hủy (CANCELLED)</option>
+                      {isDispatcher && (
+                        <option value="CLOSED" disabled={!hasAssignee}>
+                          Đóng phiếu (CLOSED){!hasAssignee ? ' — Cần phân công trước' : ''}
+                        </option>
+                      )}
+                      {isDispatcher && <option value="CANCELLED">Đã hủy (CANCELLED)</option>}
+                      {!isDispatcher && (ticket.status === 'CLOSED' || ticket.status === 'CANCELLED') && (
+                        <option value={ticket.status} disabled>
+                          {statusInfo.label}
+                        </option>
+                      )}
                     </select>
                     {!hasAssignee && !isTicketClosedOrDone && (
                       <span className="text-[11px] text-amber-700 font-medium block mt-1">
@@ -1696,7 +1706,7 @@ export default function TicketDetailPage() {
                 )}
               </div>
 
-              {isStaff && (
+              {isDispatcher ? (
                 <div>
                   <label className="text-slate-500 block mb-1">Mức độ ưu tiên (SLA):</label>
                   <select
@@ -1720,7 +1730,16 @@ export default function TicketDetailPage() {
                     <option value="URGENT">Khẩn cấp (P1 - URGENT)</option>
                   </select>
                 </div>
-              )}
+              ) : isStaff ? (
+                <div>
+                  <label className="text-slate-500 block mb-1">Mức độ ưu tiên (SLA):</label>
+                  <span
+                    className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold border ${priorityInfo.color}`}
+                  >
+                    {priorityInfo.label}
+                  </span>
+                </div>
+              ) : null}
 
               <div
                 className={
@@ -1776,23 +1795,6 @@ export default function TicketDetailPage() {
                       </span>
                     )}
                   </>
-                ) : isStaff ? (
-                  <div className="space-y-2 mt-1">
-                    <div className="font-semibold text-slate-800 text-xs">
-                      {ticket.assignedTo || ticket.assignee || 'Chưa phân công kỹ thuật viên'}
-                    </div>
-                    {!isTicketClosedOrDone && user?.fullName && ticket.assignee !== user.fullName && (
-                      <button
-                        ref={assigneeSelectRef}
-                        type="button"
-                        disabled={isSavingTicketMeta}
-                        onClick={handleSelfClaim}
-                        className="w-full px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-primary-50 text-primary-700 border border-primary-200 hover:bg-primary-100 disabled:opacity-60 transition-colors cursor-pointer"
-                      >
-                        Tự nhận phụ trách phiếu này
-                      </button>
-                    )}
-                  </div>
                 ) : (
                   <div className="font-semibold text-slate-800 text-xs mt-1">
                     {ticket.assignedTo || ticket.assignee || 'Đang chờ điều phối'}

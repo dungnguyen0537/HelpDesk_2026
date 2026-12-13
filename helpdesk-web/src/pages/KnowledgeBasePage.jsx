@@ -766,7 +766,7 @@ export default function KnowledgeBasePage() {
                   size="sm"
                   onClick={() => {
                     handleCloseArticle();
-                    if (user?.role === 'CUSTOMER') {
+                    if (user?.role === 'CUSTOMER' || user?.role === 'AGENT') {
                       navigate('/portal/create-ticket');
                     } else {
                       navigate('/tickets/new');

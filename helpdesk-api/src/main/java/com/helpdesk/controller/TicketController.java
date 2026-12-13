@@ -116,7 +116,7 @@ public class TicketController {
     }
 
     @PatchMapping("/{id}/priority")
-    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
     @Operation(summary = "Cập nhật mức độ ưu tiên và tính lại SLA cho ticket")
     public ResponseEntity<ApiResponse<TicketResponse>> updatePriorityPatch(
             @PathVariable Long id,
@@ -127,7 +127,7 @@ public class TicketController {
     }
 
     @PutMapping("/{id}/priority")
-    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
     @Operation(summary = "Cập nhật mức độ ưu tiên và tính lại SLA cho ticket (PUT)")
     public ResponseEntity<ApiResponse<TicketResponse>> updatePriorityPut(
             @PathVariable Long id,
@@ -137,7 +137,7 @@ public class TicketController {
     }
 
     @PostMapping("/{id}/priority")
-    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
     @Operation(summary = "Cập nhật mức độ ưu tiên và tính lại SLA cho ticket (POST - tương thích CDN/WAF)")
     public ResponseEntity<ApiResponse<TicketResponse>> updatePriorityPost(
             @PathVariable Long id,
@@ -147,7 +147,8 @@ public class TicketController {
     }
 
     @PatchMapping("/{id}/assign")
-    @Operation(summary = "Phân công người xử lý ticket")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
+    @Operation(summary = "Phân công người xử lý ticket (Quản lý / Quản trị viên)")
     public ResponseEntity<ApiResponse<TicketResponse>> assignTicketPatch(
             @PathVariable Long id,
             @Valid @RequestBody AssignTicketRequest request,
@@ -157,6 +158,7 @@ public class TicketController {
     }
 
     @PutMapping("/{id}/assign")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
     @Operation(summary = "Phân công người xử lý ticket (PUT)")
     public ResponseEntity<ApiResponse<TicketResponse>> assignTicketPut(
             @PathVariable Long id,
@@ -166,6 +168,7 @@ public class TicketController {
     }
 
     @PostMapping("/{id}/assign")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
     @Operation(summary = "Phân công người xử lý ticket (POST - tương thích CDN/WAF)")
     public ResponseEntity<ApiResponse<TicketResponse>> assignTicketPost(
             @PathVariable Long id,

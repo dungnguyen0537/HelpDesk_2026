@@ -207,7 +207,15 @@ public class TicketServiceImpl implements TicketService {
                 throw new ForbiddenException("Khách hàng chỉ có quyền hủy, xác nhận đóng hoặc mở lại phiếu của mình");
             }
         } else {
+            validateAccess(ticket, currentUser);
             TicketStatus requestedStatus = request.getStatus();
+            if (currentUser.getRole() == UserRole.AGENT) {
+                if (requestedStatus != TicketStatus.IN_PROGRESS
+                        && requestedStatus != TicketStatus.PENDING
+                        && requestedStatus != TicketStatus.RESOLVED) {
+                    throw new ForbiddenException("Nhân viên phụ trách chỉ có quyền tiếp nhận, tạm dừng chờ phản hồi hoặc đánh dấu đã giải quyết phiếu được giao");
+                }
+            }
             boolean requiresAssignee = requestedStatus == TicketStatus.ASSIGNED
                     || requestedStatus == TicketStatus.IN_PROGRESS
                     || requestedStatus == TicketStatus.PENDING
@@ -251,6 +259,9 @@ public class TicketServiceImpl implements TicketService {
                     }
                 }
                 ticket.setResolvedAt(now);
+                if (StringUtils.hasText(request.getSolutionNote())) {
+                    ticket.setSolution(request.getSolutionNote().trim());
+                }
                 if (ticket.getSlaResolutionDeadline() != null && now.isAfter(ticket.getSlaResolutionDeadline())) {
                     ticket.setSlaResolutionBreached(true);
                 }
@@ -368,8 +379,8 @@ public class TicketServiceImpl implements TicketService {
         User currentUser = userRepository.findByUsername(currentUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
 
-        if (currentUser.getRole() == UserRole.CUSTOMER) {
-            throw new ForbiddenException("Khách hàng không có quyền cập nhật mức độ ưu tiên của ticket");
+        if (currentUser.getRole() == UserRole.CUSTOMER || currentUser.getRole() == UserRole.AGENT) {
+            throw new ForbiddenException("Chỉ Quản lý hoặc Quản trị viên mới có quyền cập nhật mức độ ưu tiên của phiếu");
         }
 
         if (request == null || (request.getPriorityId() == null && !StringUtils.hasText(request.getPriorityCode()))) {
@@ -481,14 +492,8 @@ public class TicketServiceImpl implements TicketService {
         User currentUser = userRepository.findByUsername(currentUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
 
-        if (currentUser.getRole() == UserRole.CUSTOMER) {
-            throw new ForbiddenException("Khách hàng không có quyền phân công ticket");
-        }
-
-        if (currentUser.getRole() == UserRole.AGENT) {
-            if (request == null || request.getAssigneeId() == null || !request.getAssigneeId().equals(currentUser.getId())) {
-                throw new ForbiddenException("Kỹ thuật viên chỉ được phép tự nhận phiếu về mình; việc điều phối hoặc hủy phân công thuộc quyền Quản lý / Admin");
-            }
+        if (currentUser.getRole() == UserRole.CUSTOMER || currentUser.getRole() == UserRole.AGENT) {
+            throw new ForbiddenException("Chỉ Quản lý hoặc Quản trị viên mới có quyền phân công hoặc điều phối phiếu hỗ trợ");
         }
 
         User oldAssignee = ticket.getAssignee();
@@ -682,8 +687,12 @@ public class TicketServiceImpl implements TicketService {
 
     private void validateAccess(Ticket ticket, User currentUser) {
         if (currentUser.getRole() == UserRole.CUSTOMER) {
-            if (!ticket.getCreator().getId().equals(currentUser.getId())) {
+            if (ticket.getCreator() == null || !ticket.getCreator().getId().equals(currentUser.getId())) {
                 throw new ForbiddenException("Bạn không có quyền truy cập ticket này");
+            }
+        } else if (currentUser.getRole() == UserRole.AGENT) {
+            if (ticket.getAssignee() == null || !ticket.getAssignee().getId().equals(currentUser.getId())) {
+                throw new ForbiddenException("Nhân viên phụ trách chỉ được xem và xử lý các phiếu được giao cho mình");
             }
         }
     }
@@ -695,6 +704,8 @@ public class TicketServiceImpl implements TicketService {
             // Role based filtering
             if (currentUser.getRole() == UserRole.CUSTOMER) {
                 predicates.add(cb.equal(root.get("creator").get("id"), currentUser.getId()));
+            } else if (currentUser.getRole() == UserRole.AGENT) {
+                predicates.add(cb.equal(root.get("assignee").get("id"), currentUser.getId()));
             }
 
             if (criteria == null) {

@@ -37,6 +37,9 @@ public class Ticket {
     @Builder.Default
     private TicketStatus status = TicketStatus.NEW;
 
+    @Column(name = "solution", columnDefinition = "TEXT")
+    private String solution;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "creator_id", nullable = false)
     private User creator;

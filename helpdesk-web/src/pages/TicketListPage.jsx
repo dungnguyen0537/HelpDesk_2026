@@ -64,21 +64,25 @@ export default function TicketListPage() {
   const isAssignedToMe = (t) => {
     if (!user) return false;
     if (t.assigneeId && user.id && Number(t.assigneeId) === Number(user.id)) return true;
-    if (!user.fullName || !t.assignee) return false;
-    return t.assignee.split('(')[0].toLowerCase().trim() === user.fullName.toLowerCase().trim();
+    if (!user.fullName || !(t.assignee || t.assignedTo)) return false;
+    return (t.assignee || t.assignedTo).split('(')[0].toLowerCase().trim() === user.fullName.toLowerCase().trim();
   };
+
+  // Strict RBAC: AGENT only sees tickets assigned to them (UC06 / Section 2.6.6)
+  const visibleTickets = isAgent ? tickets.filter(isAssignedToMe) : tickets;
 
   // Dynamic tab counts
   const tabCounts = {
-    ALL: tickets.length,
-    MY_ASSIGNED: tickets.filter(isAssignedToMe).length,
-    UNASSIGNED: tickets.filter((t) => !t.assignee && t.status !== 'CANCELLED' && t.status !== 'CLOSED').length,
-    BREACHED: tickets.filter((t) => t.isBreached).length,
-    RESOLVED: tickets.filter((t) => t.status === 'RESOLVED' || t.status === 'CLOSED').length,
+    ALL: visibleTickets.length,
+    MY_ASSIGNED: visibleTickets.filter(isAssignedToMe).length,
+    IN_PROGRESS: visibleTickets.filter((t) => t.status === 'IN_PROGRESS' || t.status === 'ASSIGNED' || t.status === 'WAITING_USER').length,
+    UNASSIGNED: visibleTickets.filter((t) => !t.assignee && t.status !== 'CANCELLED' && t.status !== 'CLOSED').length,
+    BREACHED: visibleTickets.filter((t) => t.isBreached).length,
+    RESOLVED: visibleTickets.filter((t) => t.status === 'RESOLVED' || t.status === 'CLOSED').length,
   };
 
   // Filtering
-  const filteredTickets = tickets.filter((t) => {
+  const filteredTickets = visibleTickets.filter((t) => {
     const q = searchQuery.toLowerCase().trim();
     const matchSearch =
       !q ||
@@ -89,10 +93,10 @@ export default function TicketListPage() {
       (t.assignee && t.assignee.toLowerCase().includes(q));
 
     const matchTab =
-      activeTab === 'ALL'
+      activeTab === 'ALL' || activeTab === 'MY_ASSIGNED'
         ? true
-        : activeTab === 'MY_ASSIGNED'
-        ? isAssignedToMe(t)
+        : activeTab === 'IN_PROGRESS'
+        ? t.status === 'IN_PROGRESS' || t.status === 'ASSIGNED' || t.status === 'WAITING_USER'
         : activeTab === 'UNASSIGNED'
         ? !t.assignee && t.status !== 'CANCELLED' && t.status !== 'CLOSED'
         : activeTab === 'BREACHED'
@@ -141,36 +145,48 @@ export default function TicketListPage() {
     setTimeout(() => URL.revokeObjectURL(url), 100);
   };
 
-  const tabs = [
-    ...(isAgent ? [{ key: 'MY_ASSIGNED', label: 'Phiếu được giao', count: tabCounts.MY_ASSIGNED }] : []),
-    { key: 'ALL', label: 'Tất cả phiếu', count: tabCounts.ALL },
-    { key: 'UNASSIGNED', label: 'Chưa phân công', count: tabCounts.UNASSIGNED },
-    { key: 'BREACHED', label: 'Vi phạm SLA', count: tabCounts.BREACHED },
-    { key: 'RESOLVED', label: 'Đã giải quyết', count: tabCounts.RESOLVED },
-  ];
+  const tabs = isAgent
+    ? [
+        { key: 'ALL', label: 'Phiếu được giao', count: tabCounts.ALL },
+        { key: 'IN_PROGRESS', label: 'Đang xử lý', count: tabCounts.IN_PROGRESS },
+        { key: 'BREACHED', label: 'Vi phạm SLA', count: tabCounts.BREACHED },
+        { key: 'RESOLVED', label: 'Đã giải quyết', count: tabCounts.RESOLVED },
+      ]
+    : [
+        { key: 'ALL', label: 'Tất cả phiếu', count: tabCounts.ALL },
+        { key: 'UNASSIGNED', label: 'Chưa phân công', count: tabCounts.UNASSIGNED },
+        { key: 'BREACHED', label: 'Vi phạm SLA', count: tabCounts.BREACHED },
+        { key: 'RESOLVED', label: 'Đã giải quyết', count: tabCounts.RESOLVED },
+      ];
 
   return (
     <div className="space-y-6">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-slate-900">Danh Sách Phiếu Hỗ Trợ</h1>
+          <h1 className="text-xl md:text-2xl font-bold text-slate-900">
+            {isAgent ? 'Phiếu Được Giao Phụ Trách' : 'Danh Sách Phiếu Hỗ Trợ'}
+          </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Quản lý, phân công và kiểm soát tiến độ xử lý sự cố toàn hệ thống
+            {isAgent
+              ? 'Theo dõi, tiếp nhận và xử lý các phiếu yêu cầu được Quản lý phân công cho bạn'
+              : 'Quản lý, phân công và kiểm soát tiến độ xử lý sự cố toàn hệ thống'}
           </p>
         </div>
         <div className="flex items-center space-x-3">
           <Button variant="outline" size="md" icon={Download} onClick={handleExportCsv}>
             Xuất dữ liệu
           </Button>
-          <Button
-            variant="primary"
-            size="md"
-            icon={Plus}
-            onClick={() => navigate('/tickets/new')}
-          >
-            Tạo Phiếu Mới
-          </Button>
+          {!isAgent && (
+            <Button
+              variant="primary"
+              size="md"
+              icon={Plus}
+              onClick={() => navigate('/tickets/new')}
+            >
+              Tạo Phiếu Mới
+            </Button>
+          )}
         </div>
       </div>
 
