@@ -31,4 +31,6 @@ public class ChatbotContextResponse {
     private List<ChatbotSlaSummaryDto> slaPolicies;
     private List<ChatbotTicketSummaryDto> recentTickets;
     private List<KnowledgeArticleDto> knowledgeArticles;
+    private boolean internalKbMatched;
+    private List<ExternalReferenceDto> externalReferences;
 }

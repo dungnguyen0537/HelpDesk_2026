@@ -1,8 +1,11 @@
 package com.helpdesk.service.impl;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helpdesk.dto.chatbot.ChatbotContextResponse;
 import com.helpdesk.dto.chatbot.ChatbotSlaSummaryDto;
 import com.helpdesk.dto.chatbot.ChatbotTicketSummaryDto;
+import com.helpdesk.dto.chatbot.ExternalReferenceDto;
 import com.helpdesk.dto.chatbot.KnowledgeArticleDto;
 import com.helpdesk.dto.chatbot.KnowledgeArticleUpsertRequest;
 import com.helpdesk.entity.Category;
@@ -33,7 +36,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -41,15 +52,40 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPInputStream;
 
 @Service
 @RequiredArgsConstructor
 public class ChatbotContextServiceImpl implements ChatbotContextService {
 
     private static final Pattern TICKET_CODE_PATTERN = Pattern.compile("((?:TIK|HD)-[0-9]{4,8}-[0-9]{3,6})", Pattern.CASE_INSENSITIVE);
+    private static final int STRONG_INTERNAL_KB_SCORE = 12;
+    private static final long EXTERNAL_CACHE_TTL_MS = 10 * 60 * 1000L;
+
+    private static final Set<String> GENERIC_NOISE_TOKENS = Set.copyOf(java.util.Arrays.asList(
+            "toi", "ban", "cua", "cho", "voi", "nhu", "nao", "sao", "khi", "bi", "la", "va",
+            "hay", "can", "giup", "ho", "tro", "xin", "hoi", "cach", "lam", "the", "tren", "trong",
+            "may", "tinh", "loi", "khong", "duoc", "vao", "mo", "bao", "phan", "mem", "ung", "dung",
+            "he", "thong", "cong", "ty", "em", "anh", "chi", "minh", "nay", "kia", "roi", "qua"
+    ));
+
+    private static final HttpClient EXTERNAL_HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofMillis(1500))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+
+    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+
+    private record CachedExternalResult(long fetchedAt, List<ExternalReferenceDto> refs) {}
+
+    private final Map<String, CachedExternalResult> externalSearchCache = new ConcurrentHashMap<>();
 
     private final UserRepository userRepository;
     private final TicketRepository ticketRepository;
@@ -193,7 +229,30 @@ public class ChatbotContextServiceImpl implements ChatbotContextService {
                 .map(this::toSlaSummaryDto)
                 .collect(Collectors.toList());
 
-        List<KnowledgeArticleDto> articleDtos = getPublishedArticles(safeQuery);
+        List<KnowledgeBase> publishedEntities = Optional.ofNullable(
+                knowledgeBaseRepository.findByStatusOrderByUsefulCountDescViewCountDesc(KnowledgeBaseStatus.PUBLISHED)
+        ).orElse(List.of());
+
+        int maxInternalKbScore = 0;
+        if (!queryTokens.isEmpty()) {
+            for (KnowledgeBase kb : publishedEntities) {
+                maxInternalKbScore = Math.max(maxInternalKbScore, scoreArticle(kb, queryTokens));
+            }
+        }
+        boolean internalKbMatched = maxInternalKbScore >= STRONG_INTERNAL_KB_SCORE;
+
+        List<KnowledgeArticleDto> articleDtos = publishedEntities.stream()
+                .sorted(queryTokens.isEmpty()
+                        ? (a, b) -> 0
+                        : Comparator.comparingInt((KnowledgeBase kb) -> scoreArticle(kb, queryTokens)).reversed())
+                .limit(15)
+                .map(this::toKnowledgeArticleDto)
+                .collect(Collectors.toList());
+
+        List<ExternalReferenceDto> externalRefs = List.of();
+        if (shouldSearchExternalKnowledge(safeQuery, queryTokens, internalKbMatched)) {
+            externalRefs = searchExternalTechnicalKnowledge(safeQuery);
+        }
 
         return ChatbotContextResponse.builder()
                 .currentUsername(currentUser.getUsername())
@@ -213,6 +272,8 @@ public class ChatbotContextServiceImpl implements ChatbotContextService {
                 .slaPolicies(slaDtos)
                 .recentTickets(recentTicketDtos)
                 .knowledgeArticles(articleDtos)
+                .internalKbMatched(internalKbMatched)
+                .externalReferences(externalRefs)
                 .build();
     }
 
@@ -429,19 +490,249 @@ public class ChatbotContextServiceImpl implements ChatbotContextService {
     }
 
     private int scoreArticle(KnowledgeBase kb, List<String> tokens) {
-        String title = kb.getTitle() != null ? kb.getTitle().toLowerCase(Locale.ROOT) : "";
-        String cat = (kb.getCategory() != null && kb.getCategory().getName() != null)
-                ? kb.getCategory().getName().toLowerCase(Locale.ROOT)
-                : "";
-        String content = kb.getContent() != null ? kb.getContent().toLowerCase(Locale.ROOT) : "";
+        String title = normalizeViSearch(kb.getTitle());
+        String cat = (kb.getCategory() != null) ? normalizeViSearch(kb.getCategory().getName()) : "";
+        String content = normalizeViSearch(kb.getContent());
 
         int score = 0;
-        for (String tok : tokens) {
+        for (String rawTok : tokens) {
+            String tok = normalizeViSearch(rawTok);
+            if (tok.length() < 2 || GENERIC_NOISE_TOKENS.contains(tok)) {
+                continue;
+            }
             if (title.contains(tok)) score += 6;
             if (cat.contains(tok)) score += 3;
             if (content.contains(tok)) score += 2;
         }
         return score;
+    }
+
+    private String normalizeViSearch(String value) {
+        if (!StringUtils.hasText(value)) {
+            return "";
+        }
+        return Normalizer.normalize(value, Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'D')
+                .toLowerCase(Locale.ROOT)
+                .trim();
+    }
+
+    private boolean shouldSearchExternalKnowledge(String safeQuery, List<String> tokens, boolean internalKbMatched) {
+        if (!StringUtils.hasText(safeQuery) || internalKbMatched || tokens.size() < 2) {
+            return false;
+        }
+        if (TICKET_CODE_PATTERN.matcher(safeQuery).find()) {
+            return false;
+        }
+        String norm = normalizeViSearch(safeQuery);
+        if (norm.matches("^(hi|hello|hey|alo|xin chao|chao|cam on|thank|thanks|ok|oke|da|vang)(\\s+\\S+){0,4}$")) {
+            return false;
+        }
+        if (norm.contains("ticket cua toi")
+                || norm.contains("phieu cua toi")
+                || norm.contains("danh sach phieu")
+                || norm.contains("thong ke phieu")
+                || norm.contains("phan quyen 4 vai tro")) {
+            return false;
+        }
+        long meaningfulCount = tokens.stream()
+                .map(this::normalizeViSearch)
+                .filter(t -> t.length() >= 2 && !GENERIC_NOISE_TOKENS.contains(t))
+                .count();
+        return meaningfulCount >= 1;
+    }
+
+    private List<ExternalReferenceDto> searchExternalTechnicalKnowledge(String query) {
+        String cacheKey = normalizeViSearch(query);
+        long now = System.currentTimeMillis();
+        CachedExternalResult cached = externalSearchCache.get(cacheKey);
+        if (cached != null && (now - cached.fetchedAt()) < EXTERNAL_CACHE_TTL_MS) {
+            return cached.refs();
+        }
+
+        if (externalSearchCache.size() > 128) {
+            externalSearchCache.clear();
+        }
+
+        CompletableFuture<List<ExternalReferenceDto>> msLearnFuture =
+                CompletableFuture.supplyAsync(() -> queryMicrosoftLearn(query)).exceptionally(ex -> List.of());
+        CompletableFuture<List<ExternalReferenceDto>> stackExFuture =
+                CompletableFuture.supplyAsync(() -> queryStackExchange(query)).exceptionally(ex -> List.of());
+        CompletableFuture<List<ExternalReferenceDto>> wikiFuture =
+                CompletableFuture.supplyAsync(() -> queryWikipediaVi(query)).exceptionally(ex -> List.of());
+
+        try {
+            CompletableFuture.allOf(msLearnFuture, stackExFuture, wikiFuture).get(2400, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {
+            // Proceed with whichever sources completed within 2.4s budget
+        }
+
+        List<ExternalReferenceDto> combined = new ArrayList<>();
+        if (msLearnFuture.isDone() && !msLearnFuture.isCompletedExceptionally()) {
+            combined.addAll(msLearnFuture.join());
+        }
+        if (stackExFuture.isDone() && !stackExFuture.isCompletedExceptionally()) {
+            combined.addAll(stackExFuture.join());
+        }
+        if (wikiFuture.isDone() && !wikiFuture.isCompletedExceptionally()) {
+            combined.addAll(wikiFuture.join());
+        }
+
+        List<ExternalReferenceDto> limited = combined.stream().limit(5).collect(Collectors.toList());
+        externalSearchCache.put(cacheKey, new CachedExternalResult(now, limited));
+        return limited;
+    }
+
+    private List<ExternalReferenceDto> queryMicrosoftLearn(String query) {
+        try {
+            String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
+            String url = "https://learn.microsoft.com/api/search?search=" + encoded + "&locale=vi-vn&$top=2";
+            String body = executeGetString(url);
+            if (!StringUtils.hasText(body)) {
+                return List.of();
+            }
+            JsonNode root = JSON_MAPPER.readTree(body);
+            JsonNode results = root.path("results");
+            List<ExternalReferenceDto> out = new ArrayList<>();
+            if (results.isArray()) {
+                for (JsonNode item : results) {
+                    String title = cleanHtmlText(item.path("title").asText(""));
+                    String desc = cleanHtmlText(item.path("description").asText(""));
+                    String link = item.path("url").asText("");
+                    if (StringUtils.hasText(title) && StringUtils.hasText(desc)) {
+                        out.add(ExternalReferenceDto.builder()
+                                .source("Microsoft Learn")
+                                .title(title)
+                                .snippet(truncateSnippet(desc, 260))
+                                .url(link)
+                                .build());
+                    }
+                }
+            }
+            return out;
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private List<ExternalReferenceDto> queryStackExchange(String query) {
+        try {
+            String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
+            String url = "https://api.stackexchange.com/2.3/search/excerpts?order=desc&sort=relevance&q="
+                    + encoded + "&site=superuser&pagesize=2";
+            String body = executeGetString(url);
+            if (!StringUtils.hasText(body)) {
+                return List.of();
+            }
+            JsonNode root = JSON_MAPPER.readTree(body);
+            JsonNode items = root.path("items");
+            List<ExternalReferenceDto> out = new ArrayList<>();
+            if (items.isArray()) {
+                for (JsonNode item : items) {
+                    String title = cleanHtmlText(item.path("title").asText(""));
+                    String excerpt = cleanHtmlText(item.path("excerpt").asText(""));
+                    long qId = item.path("question_id").asLong(0L);
+                    String link = qId > 0 ? "https://superuser.com/questions/" + qId : "";
+                    if (StringUtils.hasText(title)) {
+                        out.add(ExternalReferenceDto.builder()
+                                .source("SuperUser Technical Q&A")
+                                .title(title)
+                                .snippet(truncateSnippet(excerpt, 260))
+                                .url(link)
+                                .build());
+                    }
+                }
+            }
+            return out;
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private List<ExternalReferenceDto> queryWikipediaVi(String query) {
+        try {
+            String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
+            String url = "https://vi.wikipedia.org/w/api.php?action=query&list=search&srsearch="
+                    + encoded + "&utf8=1&format=json&srlimit=2";
+            String body = executeGetString(url);
+            if (!StringUtils.hasText(body)) {
+                return List.of();
+            }
+            JsonNode root = JSON_MAPPER.readTree(body);
+            JsonNode items = root.path("query").path("search");
+            List<ExternalReferenceDto> out = new ArrayList<>();
+            if (items.isArray()) {
+                for (JsonNode item : items) {
+                    String title = cleanHtmlText(item.path("title").asText(""));
+                    String snippet = cleanHtmlText(item.path("snippet").asText(""));
+                    if (StringUtils.hasText(title) && StringUtils.hasText(snippet)) {
+                        out.add(ExternalReferenceDto.builder()
+                                .source("Wikipedia Kỹ thuật")
+                                .title(title)
+                                .snippet(truncateSnippet(snippet, 240))
+                                .url("https://vi.wikipedia.org/wiki/" + URLEncoder.encode(title.replace(' ', '_'), StandardCharsets.UTF_8))
+                                .build());
+                    }
+                }
+            }
+            return out;
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private String executeGetString(String url) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(Duration.ofMillis(2200))
+                .header("User-Agent", "HelpDeskEnterprise/1.0")
+                .header("Accept", "application/json")
+                .header("Accept-Encoding", "gzip")
+                .GET()
+                .build();
+        HttpResponse<byte[]> resp = EXTERNAL_HTTP_CLIENT.send(req, HttpResponse.BodyHandlers.ofByteArray());
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            return "";
+        }
+        byte[] bytes = resp.body();
+        if (bytes == null || bytes.length == 0) {
+            return "";
+        }
+        boolean isGzip = (bytes.length >= 2 && bytes[0] == (byte) 0x1f && bytes[1] == (byte) 0x8b)
+                || resp.headers().firstValue("Content-Encoding")
+                        .map(v -> v.toLowerCase(Locale.ROOT).contains("gzip"))
+                        .orElse(false);
+        if (isGzip) {
+            try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+                return new String(gis.readAllBytes(), StandardCharsets.UTF_8);
+            }
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private String cleanHtmlText(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return "";
+        }
+        return raw.replaceAll("<[^>]+>", " ")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&hellip;", "...")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private String truncateSnippet(String text, int maxLen) {
+        if (!StringUtils.hasText(text) || text.length() <= maxLen) {
+            return text;
+        }
+        return text.substring(0, maxLen - 3).trim() + "...";
     }
 
     private int scoreTicket(Ticket t, List<String> tokens) {

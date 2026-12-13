@@ -291,9 +291,58 @@ export default function ChatbotWidget() {
 
   const renderFormattedText = (content, isUserBubble = false) => {
     if (typeof content !== 'string') return null;
-    return content.split('\n').map((line, idx) => {
+    const lines = content.split('\n');
+    const elements = [];
+    let inCodeBlock = false;
+    let codeLines = [];
+
+    lines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('```')) {
+        if (inCodeBlock) {
+          elements.push(
+            <pre
+              key={`code-${idx}`}
+              className={`my-1.5 p-2 rounded-lg font-mono text-[11px] overflow-x-auto ${
+                isUserBubble
+                  ? 'bg-primary-700/70 text-white'
+                  : 'bg-slate-900 text-slate-100 border border-slate-800'
+              }`}
+            >
+              {codeLines.join('\n')}
+            </pre>
+          );
+          codeLines = [];
+          inCodeBlock = false;
+        } else {
+          inCodeBlock = true;
+        }
+        return;
+      }
+
+      if (inCodeBlock) {
+        codeLines.push(line);
+        return;
+      }
+
+      const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+      if (headingMatch) {
+        elements.push(
+          <p
+            key={idx}
+            className={`text-xs font-bold mt-2 mb-1 ${
+              isUserBubble ? 'text-white' : 'text-slate-900'
+            }`}
+            dangerouslySetInnerHTML={{
+              __html: formatSafeInlineHtml(headingMatch[1], isUserBubble),
+            }}
+          />
+        );
+        return;
+      }
+
       if (line.startsWith('* ') || line.startsWith('- ')) {
-        return (
+        elements.push(
           <li
             key={idx}
             className="ml-4 list-disc text-xs leading-relaxed mb-0.5"
@@ -302,17 +351,47 @@ export default function ChatbotWidget() {
             }}
           />
         );
+        return;
       }
-      return (
+
+      const numberedMatch = line.match(/^(\d+)\.\s+(.+)$/);
+      if (numberedMatch) {
+        elements.push(
+          <div key={idx} className="flex items-start gap-1.5 text-xs leading-relaxed mb-1 ml-1">
+            <span className="font-semibold flex-shrink-0">{numberedMatch[1]}.</span>
+            <span
+              dangerouslySetInnerHTML={{
+                __html: formatSafeInlineHtml(numberedMatch[2], isUserBubble),
+              }}
+            />
+          </div>
+        );
+        return;
+      }
+
+      elements.push(
         <p
           key={idx}
-          className="text-xs leading-relaxed mb-1 min-h-[0.75rem]"
+          className="text-xs leading-relaxed mb-1 min-h-[0.5rem]"
           dangerouslySetInnerHTML={{
             __html: formatSafeInlineHtml(line, isUserBubble),
           }}
         />
       );
     });
+
+    if (inCodeBlock && codeLines.length > 0) {
+      elements.push(
+        <pre
+          key="code-unclosed"
+          className="my-1.5 p-2 rounded-lg font-mono text-[11px] overflow-x-auto bg-slate-900 text-slate-100"
+        >
+          {codeLines.join('\n')}
+        </pre>
+      );
+    }
+
+    return elements;
   };
 
   const hasStreamingMessage = messages.some((m) => m.isStreaming);
@@ -368,7 +447,7 @@ export default function ChatbotWidget() {
                   Trợ Lý Kỹ Thuật AI HelpDesk
                 </h3>
                 <p className="text-[10px] text-slate-400">
-                  Hỗ trợ tra cứu & hướng dẫn theo phân quyền
+                  Tra cứu tri thức, xác minh & suy luận kỹ thuật theo phân quyền
                 </p>
               </div>
             </div>
@@ -461,7 +540,7 @@ export default function ChatbotWidget() {
                     <div className="bg-white border border-slate-200 rounded-xl rounded-tl-none px-3.5 py-2.5 shadow-2xs">
                       <div className="flex items-center space-x-1.5 text-slate-500 text-[11px]">
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-primary-600" />
-                        <span>Đang phản hồi...</span>
+                        <span>Đang phân tích & tra cứu...</span>
                       </div>
                     </div>
                   </div>
