@@ -33,4 +33,5 @@ public class ChatbotContextResponse {
     private List<KnowledgeArticleDto> knowledgeArticles;
     private boolean internalKbMatched;
     private List<ExternalReferenceDto> externalReferences;
+    private ChatbotConfigDto config;
 }

@@ -337,6 +337,39 @@ CREATE TABLE IF NOT EXISTS chatbot_messages (
     CONSTRAINT fk_chatbot_messages_session FOREIGN KEY (chatbot_session_id) REFERENCES chatbot_sessions(id) ON DELETE CASCADE
 );
 
+-- 21. BẢNG CHATBOT_CONFIGS (Cấu hình quản trị Trợ lý ảo AI Chatbot toàn hệ thống)
+CREATE TABLE IF NOT EXISTS chatbot_configs (
+    id BIGSERIAL PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    hidden_when_disabled BOOLEAN NOT NULL DEFAULT FALSE,
+    allow_read_database BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_read_sla_catalog BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_read_knowledge_base BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_external_search BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_deep_reasoning BOOLEAN NOT NULL DEFAULT TRUE,
+    require_problem_verification BOOLEAN NOT NULL DEFAULT TRUE,
+    save_chat_history BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_customer_role BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_agent_role BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_manager_role BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_admin_role BOOLEAN NOT NULL DEFAULT TRUE,
+    show_quick_suggestions BOOLEAN NOT NULL DEFAULT TRUE,
+    default_suggestions_mode VARCHAR(20) NOT NULL DEFAULT 'collapsed',
+    show_create_ticket_shortcut BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_markdown_links BOOLEAN NOT NULL DEFAULT TRUE,
+    preferred_model VARCHAR(60) NOT NULL DEFAULT 'gemini-3.5-flash-lite',
+    response_style VARCHAR(30) NOT NULL DEFAULT 'CONCISE',
+    temperature DOUBLE PRECISION NOT NULL DEFAULT 0.2,
+    max_output_tokens INTEGER NOT NULL DEFAULT 1200,
+    bot_name VARCHAR(120) NOT NULL DEFAULT 'Trợ Lý Kỹ Thuật AI HelpDesk',
+    bot_subtitle VARCHAR(200) NOT NULL DEFAULT 'Tra cứu tri thức, xác minh & suy luận kỹ thuật theo phân quyền',
+    welcome_message TEXT NOT NULL DEFAULT 'Xin chào **{fullName}**. Tôi là **{botName}**.\nBạn hãy nhập câu hỏi cần hỗ trợ (tra cứu mã phiếu, hướng dẫn xử lý sự cố kỹ thuật hoặc quy định hệ thống).',
+    maintenance_message TEXT NOT NULL DEFAULT 'Trợ lý ảo AI hiện đang tạm ngưng hoạt động theo cấu hình của Quản trị viên. Vui lòng tạo phiếu yêu cầu hỗ trợ hoặc liên hệ Hotline nội bộ 8888 để được kỹ thuật viên phục vụ trực tiếp.',
+    custom_system_instructions TEXT NOT NULL DEFAULT '',
+    updated_by VARCHAR(100),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- ==============================================================================
 -- INDEXES
 -- ==============================================================================
@@ -531,6 +564,31 @@ SELECT 'Quy trình yêu cầu cấp tài khoản phần mềm', 'quy-trinh-yeu-c
 WHERE EXISTS (SELECT 1 FROM users WHERE id = 2) AND EXISTS (SELECT 1 FROM categories WHERE id = 4)
 ON CONFLICT (slug) DO NOTHING;
 
+-- 10. CẤU HÌNH CHATBOT AI MẶC ĐỊNH (SINGLETON ID = 1)
+INSERT INTO chatbot_configs (
+    id, enabled, hidden_when_disabled, allow_read_database, allow_read_sla_catalog,
+    allow_read_knowledge_base, allow_external_search, allow_deep_reasoning,
+    require_problem_verification, save_chat_history, allow_customer_role,
+    allow_agent_role, allow_manager_role, allow_admin_role, show_quick_suggestions,
+    default_suggestions_mode, show_create_ticket_shortcut, allow_markdown_links,
+    preferred_model, response_style, temperature, max_output_tokens,
+    bot_name, bot_subtitle, welcome_message, maintenance_message, custom_system_instructions, updated_by
+) VALUES (
+    1, TRUE, FALSE, TRUE, TRUE,
+    TRUE, TRUE, TRUE,
+    TRUE, TRUE, TRUE,
+    TRUE, TRUE, TRUE, TRUE,
+    'collapsed', TRUE, TRUE,
+    'gemini-3.5-flash-lite', 'CONCISE', 0.2, 1200,
+    'Trợ Lý Kỹ Thuật AI HelpDesk',
+    'Tra cứu tri thức, xác minh & suy luận kỹ thuật theo phân quyền',
+    E'Xin chào **{fullName}**. Tôi là **{botName}**.\nBạn hãy nhập câu hỏi cần hỗ trợ (tra cứu mã phiếu, hướng dẫn xử lý sự cố kỹ thuật hoặc quy định hệ thống).',
+    'Trợ lý ảo AI hiện đang tạm ngưng hoạt động theo cấu hình của Quản trị viên. Vui lòng tạo phiếu yêu cầu hỗ trợ hoặc liên hệ Hotline nội bộ 8888 để được kỹ thuật viên phục vụ trực tiếp.',
+    '',
+    'system'
+)
+ON CONFLICT (id) DO NOTHING;
+
 -- ==============================================================================
 -- CHUẨN HÓA & BẢO TOÀN DỮ LIỆU (GỘP TỪ CÁC BẢN SỬA LỖI TRƯỚC)
 -- ==============================================================================
@@ -674,3 +732,4 @@ SELECT setval('knowledge_base_id_seq', COALESCE((SELECT MAX(id) FROM knowledge_b
 SELECT setval('article_ratings_id_seq', COALESCE((SELECT MAX(id) FROM article_ratings), 1), (SELECT COUNT(*) > 0 FROM article_ratings));
 SELECT setval('chatbot_sessions_id_seq', COALESCE((SELECT MAX(id) FROM chatbot_sessions), 1), (SELECT COUNT(*) > 0 FROM chatbot_sessions));
 SELECT setval('chatbot_messages_id_seq', COALESCE((SELECT MAX(id) FROM chatbot_messages), 1), (SELECT COUNT(*) > 0 FROM chatbot_messages));
+SELECT setval('chatbot_configs_id_seq', COALESCE((SELECT MAX(id) FROM chatbot_configs), 1), (SELECT COUNT(*) > 0 FROM chatbot_configs));

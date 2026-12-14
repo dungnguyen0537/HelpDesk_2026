@@ -14,6 +14,7 @@ import AdminUsersPage from './pages/AdminUsersPage';
 import AdminDepartmentsPage from './pages/AdminDepartmentsPage';
 import AdminCategoriesPage from './pages/AdminCategoriesPage';
 import AdminSlaPoliciesPage from './pages/AdminSlaPoliciesPage';
+import AdminChatbotPage from './pages/AdminChatbotPage';
 import ProfilePage from './pages/ProfilePage';
 
 // Customer Pages
@@ -130,6 +131,14 @@ export default function App() {
             element={
               <ProtectedRoute allowedRoles={['ADMIN']}>
                 <AdminSlaPoliciesPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/chatbot"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <AdminChatbotPage />
               </ProtectedRoute>
             }
           />

@@ -10,6 +10,7 @@ import {
   Building2,
   FolderTree,
   ClockAlert,
+  Bot,
   ChevronLeft,
   ChevronRight,
   Headphones,
@@ -76,6 +77,7 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
               { label: 'Phòng ban', path: '/admin/departments', icon: Building2 },
               { label: 'Danh mục sự cố', path: '/admin/categories', icon: FolderTree },
               { label: 'Chính sách SLA', path: '/admin/sla-policies', icon: ClockAlert },
+              { label: 'Quản lý Chatbot AI', path: '/admin/chatbot', icon: Bot },
             ],
           },
         ]

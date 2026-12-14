@@ -3,7 +3,10 @@ package com.helpdesk;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.helpdesk.config.SecurityConfig;
+import com.helpdesk.dto.chatbot.ChatbotConfigDto;
 import com.helpdesk.dto.chatbot.ChatbotContextResponse;
+import com.helpdesk.dto.chatbot.ChatbotTurnLogRequest;
+import com.helpdesk.dto.chatbot.ChatbotTurnLogResponse;
 import com.helpdesk.dto.chatbot.KnowledgeArticleDto;
 import com.helpdesk.dto.chatbot.KnowledgeArticleUpsertRequest;
 import com.helpdesk.dto.dashboard.DashboardStatisticsResponse;
@@ -17,6 +20,9 @@ import com.helpdesk.dto.user.CreateUserRequest;
 import com.helpdesk.dto.user.UpdateUserRequest;
 import com.helpdesk.dto.user.UserResponse;
 import com.helpdesk.entity.Category;
+import com.helpdesk.entity.ChatbotConfig;
+import com.helpdesk.entity.ChatbotMessage;
+import com.helpdesk.entity.ChatbotSession;
 import com.helpdesk.entity.Department;
 import com.helpdesk.entity.KnowledgeBase;
 import com.helpdesk.entity.Priority;
@@ -34,6 +40,9 @@ import com.helpdesk.exception.ConflictException;
 import com.helpdesk.exception.ForbiddenException;
 import com.helpdesk.repository.AgentProfileRepository;
 import com.helpdesk.repository.CategoryRepository;
+import com.helpdesk.repository.ChatbotConfigRepository;
+import com.helpdesk.repository.ChatbotMessageRepository;
+import com.helpdesk.repository.ChatbotSessionRepository;
 import com.helpdesk.repository.DepartmentRepository;
 import com.helpdesk.repository.KnowledgeBaseRepository;
 import com.helpdesk.repository.PriorityRepository;
@@ -109,6 +118,12 @@ class ApiHardeningUnitTest {
         private AgentProfileRepository agentProfileRepository;
         @Mock
         private KnowledgeBaseRepository knowledgeBaseRepository;
+        @Mock
+        private ChatbotConfigRepository chatbotConfigRepository;
+        @Mock
+        private ChatbotSessionRepository chatbotSessionRepository;
+        @Mock
+        private ChatbotMessageRepository chatbotMessageRepository;
         @Mock
         private TicketRealtimeService ticketRealtimeService;
         @Mock
@@ -793,6 +808,83 @@ class ApiHardeningUnitTest {
                     savedComments.get(1).getContent()
             );
             assertFalse(savedComments.get(1).getContent().contains("[Cập nhật trạng thái"));
+        }
+
+        @Test
+        void chatbotConfig_enforcesAdminOnlyMutation_andLiveTogglesForDbKbRoleAndHistory() {
+            User admin = User.builder().id(1L).username("admin").fullName("Quản trị viên Hệ thống").role(UserRole.ADMIN).isActive(true).build();
+            User manager = User.builder().id(2L).username("manager").fullName("Lê Thị Cúc").role(UserRole.MANAGER).isActive(true).build();
+            User customer = User.builder().id(5L).username("customer").fullName("Nguyễn Thu Trang").role(UserRole.CUSTOMER).isActive(true).build();
+
+            when(userRepository.findByUsername("admin")).thenReturn(Optional.of(admin));
+            when(userRepository.findByUsername("manager")).thenReturn(Optional.of(manager));
+            when(userRepository.findByUsername("customer")).thenReturn(Optional.of(customer));
+
+            // Non-admin roles cannot update or reset ChatbotConfig
+            assertThrows(ForbiddenException.class, () ->
+                    chatbotContextService.updateChatbotConfig(ChatbotConfigDto.builder().enabled(false).build(), "manager")
+            );
+            assertThrows(ForbiddenException.class, () ->
+                    chatbotContextService.resetChatbotConfig("customer")
+            );
+
+            ChatbotConfig activeConfig = ChatbotConfig.createDefault("admin");
+            when(chatbotConfigRepository.findById(ChatbotConfig.SINGLETON_ID)).thenReturn(Optional.of(activeConfig));
+            when(chatbotConfigRepository.save(any(ChatbotConfig.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            // Admin disables DB read and Knowledge Base read
+            ChatbotConfigDto updatedDto = chatbotContextService.updateChatbotConfig(
+                    ChatbotConfigDto.builder()
+                            .allowReadDatabase(false)
+                            .allowReadKnowledgeBase(false)
+                            .allowExternalSearch(false)
+                            .saveChatHistory(false)
+                            .temperature(2.5)
+                            .maxOutputTokens(99999)
+                            .build(),
+                    "admin"
+            );
+
+            assertFalse(updatedDto.getAllowReadDatabase());
+            assertFalse(updatedDto.getAllowReadKnowledgeBase());
+            assertFalse(updatedDto.getAllowExternalSearch());
+            assertFalse(updatedDto.getSaveChatHistory());
+            assertEquals(0.8, updatedDto.getTemperature());
+            assertEquals(4096, updatedDto.getMaxOutputTokens());
+
+            // Live context must NOT query tickets or knowledge base when toggled OFF
+            ChatbotContextResponse restrictedCtx = chatbotContextService.getLiveContext("admin", "TIK-20261212-8722 VPN");
+            assertEquals(0L, restrictedCtx.getTotalScopedTickets());
+            assertTrue(restrictedCtx.getRecentTickets().isEmpty());
+            assertTrue(restrictedCtx.getKnowledgeArticles().isEmpty());
+            assertFalse(restrictedCtx.getConfig().getAllowReadDatabase());
+            verify(ticketRepository, never()).count();
+            verify(knowledgeBaseRepository, never()).findByStatusOrderByUsefulCountDescViewCountDesc(any());
+
+            // Chat history logging skipped when saveChatHistory == false
+            ChatbotTurnLogResponse skippedLog = chatbotContextService.logChatTurn(
+                    ChatbotTurnLogRequest.builder().userMessage("Hi").botReply("Xin chào").build(),
+                    "customer"
+            );
+            assertFalse(skippedLog.isLogged());
+            verify(chatbotSessionRepository, never()).save(any(ChatbotSession.class));
+
+            // Re-enable saveChatHistory -> logs USER and BOT messages
+            chatbotContextService.updateChatbotConfig(ChatbotConfigDto.builder().saveChatHistory(true).build(), "admin");
+            when(chatbotSessionRepository.save(any(ChatbotSession.class))).thenAnswer(inv -> {
+                ChatbotSession s = inv.getArgument(0);
+                s.setId(42L);
+                return s;
+            });
+            when(chatbotMessageRepository.save(any(ChatbotMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            ChatbotTurnLogResponse savedLog = chatbotContextService.logChatTurn(
+                    ChatbotTurnLogRequest.builder().userMessage("Hỏi SLA").botReply("Trả lời SLA").build(),
+                    "customer"
+            );
+            assertTrue(savedLog.isLogged());
+            assertEquals(42L, savedLog.getSessionId());
+            verify(chatbotMessageRepository, times(2)).save(any(ChatbotMessage.class));
         }
     }
 

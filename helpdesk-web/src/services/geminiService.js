@@ -12,6 +12,12 @@ import { useAuthStore } from '../store/authStore';
 import { useKnowledgeStore } from '../store/knowledgeStore';
 import { useTicketStore } from '../store/ticketStore';
 import { useAdminStore } from '../store/adminStore';
+import {
+  useChatbotConfigStore,
+  DEFAULT_CHATBOT_CONFIG,
+  isRoleAllowedForChatbot,
+  normalizeChatbotConfig,
+} from '../store/chatbotConfigStore';
 
 const GEMINI_API_KEY =
   import.meta.env.VITE_GEMINI_API_KEY ||
@@ -36,12 +42,27 @@ const EXTERNAL_CONTEXT_CACHE = new Map();
 const EXTERNAL_CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const DB_CONTEXT_CACHE_TTL_MS = 20000;
+let lastSeenConfigVersion = -1;
 let liveDbContextCache = {
   cacheKey: '',
   fetchedAt: 0,
   data: null,
   inFlight: null,
 };
+
+function syncCacheWithConfigStore() {
+  const ver = useChatbotConfigStore.getState().configVersion;
+  if (ver !== lastSeenConfigVersion) {
+    lastSeenConfigVersion = ver;
+    liveDbContextCache = { cacheKey: '', fetchedAt: 0, data: null, inFlight: null };
+    EXTERNAL_CONTEXT_CACHE.clear();
+  }
+}
+
+function stripInternalLinksIfDisabled(text = '', allowMarkdownLinks = true) {
+  if (allowMarkdownLinks || typeof text !== 'string') return text;
+  return text.replace(/\[([^\]]+)\]\(\/[^)\s]*\)/g, '$1');
+}
 
 const STATUS_LABELS = {
   NEW: 'Mới tiếp nhận (Chờ điều phối)',
@@ -464,7 +485,12 @@ async function fetchCachedBackendContext(
  * so their first message does not pay an extra API round-trip wait.
  */
 export function prefetchChatbotContext() {
+  syncCacheWithConfigStore();
+  const cfg = useChatbotConfigStore.getState().config || DEFAULT_CHATBOT_CONFIG;
   const user = useAuthStore.getState().user || null;
+  if (!cfg.enabled || !isRoleAllowedForChatbot(cfg, user?.role)) {
+    return;
+  }
   if (user && isBackendSession()) {
     fetchCachedBackendContext(user, '', null).catch(() => {});
   }
@@ -485,6 +511,8 @@ export async function gatherGroundedContext(
   preclassifiedIntent = null,
   conversationHistory = []
 ) {
+  syncCacheWithConfigStore();
+  const storeConfig = useChatbotConfigStore.getState().config || DEFAULT_CHATBOT_CONFIG;
   const user = useAuthStore.getState().user || null;
   const role = user?.role || 'CUSTOMER';
   const isStaff = role === 'ADMIN' || role === 'MANAGER' || role === 'AGENT';
@@ -493,27 +521,33 @@ export async function gatherGroundedContext(
   const problemClarity = evaluateProblemClarity(effectiveQuery);
 
   // Quick pre-check on local KB articles to see if we need Backend External Technical Search (?q=...)
-  const localArticlesPre = Array.isArray(useKnowledgeStore.getState().articles)
-    ? useKnowledgeStore.getState().articles
-    : [];
+  const localArticlesPre =
+    storeConfig.allowReadKnowledgeBase && Array.isArray(useKnowledgeStore.getState().articles)
+      ? useKnowledgeStore.getState().articles
+      : [];
   const specificTokens = tokenizeQuery(effectiveQuery, { excludeGenericNoise: true });
   const preQueryNorm = normalizeVi(effectiveQuery);
   const hasObviousInternalKbTopic =
-    /(forti|forticlient|vpn\.dshinee|spooler|192\.168\.1\.250|nas\.company|credential manager|microsoftoffice16_data|misa)/.test(
+    storeConfig.allowReadKnowledgeBase &&
+    (/(forti|forticlient|vpn\.dshinee|spooler|192\.168\.1\.250|nas\.company|credential manager|microsoftoffice16_data|misa)/.test(
       preQueryNorm
     ) ||
-    localArticlesPre.some((art) => {
-      const tNorm = normalizeVi(art.title);
-      let hits = 0;
-      specificTokens.forEach((tok) => {
-        if (tNorm.includes(tok)) hits += 1;
-      });
-      return hits >= 2;
-    });
+      localArticlesPre.some((art) => {
+        const tNorm = normalizeVi(art.title);
+        let hits = 0;
+        specificTokens.forEach((tok) => {
+          if (tNorm.includes(tok)) hits += 1;
+        });
+        return hits >= 2;
+      }));
 
   const skipNetworkFetch =
-    intent.type === 'CASUAL_GREETING' || intent.type === 'MUTATION_REQUEST';
+    !storeConfig.enabled ||
+    !isRoleAllowedForChatbot(storeConfig, role) ||
+    intent.type === 'CASUAL_GREETING' ||
+    intent.type === 'MUTATION_REQUEST';
   const needsExternalBackendSearch =
+    Boolean(storeConfig.allowExternalSearch) &&
     !skipNetworkFetch &&
     intent.type === 'TECHNICAL_OR_GENERAL' &&
     !hasObviousInternalKbTopic &&
@@ -524,142 +558,157 @@ export async function gatherGroundedContext(
     : await fetchCachedBackendContext(
         user,
         effectiveQuery,
-        intent.ticketCode,
+        storeConfig.allowReadDatabase ? intent.ticketCode : null,
         needsExternalBackendSearch
       );
 
-  // 1. Merge Knowledge Base articles (Store + PostgreSQL DB)
-  const localArticles = Array.isArray(useKnowledgeStore.getState().articles)
-    ? useKnowledgeStore.getState().articles
-    : [];
+  const activeConfig = dbContext?.config
+    ? normalizeChatbotConfig(dbContext.config)
+    : storeConfig;
+
+  // 1. Merge Knowledge Base articles (only when allowReadKnowledgeBase is ON)
   const articleMap = new Map();
+  if (activeConfig.allowReadKnowledgeBase) {
+    const localArticles = Array.isArray(useKnowledgeStore.getState().articles)
+      ? useKnowledgeStore.getState().articles
+      : [];
 
-  localArticles.forEach((art) => {
-    const key = normalizeVi(art.title);
-    if (!key) return;
-    articleMap.set(key, {
-      id: art.id,
-      title: art.title || '',
-      categoryName: art.categoryName || 'Cơ sở tri thức',
-      summary: art.summary || '',
-      content: art.content || '',
-      author: art.author || 'Bộ phận Kỹ thuật',
-    });
-  });
-
-  if (Array.isArray(dbContext?.knowledgeArticles)) {
-    dbContext.knowledgeArticles.forEach((dbArt) => {
-      const key = normalizeVi(dbArt.title);
+    localArticles.forEach((art) => {
+      const key = normalizeVi(art.title);
       if (!key) return;
-      if (!articleMap.has(key)) {
-        articleMap.set(key, {
-          id: `db-${dbArt.id}`,
-          title: dbArt.title || '',
-          categoryName: dbArt.categoryName || 'Cơ sở tri thức',
-          summary: String(dbArt.content || '')
-            .replace(/[#*`>-]/g, '')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 140),
-          content: dbArt.content || '',
-          author: dbArt.authorName || 'Bộ phận Kỹ thuật',
-        });
-      }
+      articleMap.set(key, {
+        id: art.id,
+        title: art.title || '',
+        categoryName: art.categoryName || 'Cơ sở tri thức',
+        summary: art.summary || '',
+        content: art.content || '',
+        author: art.author || 'Bộ phận Kỹ thuật',
+      });
     });
+
+    if (Array.isArray(dbContext?.knowledgeArticles)) {
+      dbContext.knowledgeArticles.forEach((dbArt) => {
+        const key = normalizeVi(dbArt.title);
+        if (!key) return;
+        if (!articleMap.has(key)) {
+          articleMap.set(key, {
+            id: `db-${dbArt.id}`,
+            title: dbArt.title || '',
+            categoryName: dbArt.categoryName || 'Cơ sở tri thức',
+            summary: String(dbArt.content || '')
+              .replace(/[#*`>-]/g, '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 140),
+            content: dbArt.content || '',
+            author: dbArt.authorName || 'Bộ phận Kỹ thuật',
+          });
+        }
+      });
+    }
   }
 
   const allArticles = Array.from(articleMap.values());
 
-  // 2. Merge Role-Scoped Tickets (Strictly RBAC-filtered, stripping all internal notes)
-  const localTickets = (useTicketStore.getState().tickets || []).filter((t) =>
-    isTicketVisibleToUser(t, user)
-  );
+  // 2. Merge Role-Scoped Tickets (only when allowReadDatabase is ON)
   const ticketMap = new Map();
+  if (activeConfig.allowReadDatabase) {
+    const localTickets = (useTicketStore.getState().tickets || []).filter((t) =>
+      isTicketVisibleToUser(t, user)
+    );
 
-  if (Array.isArray(dbContext?.recentTickets)) {
-    dbContext.recentTickets.forEach((dt) => {
-      // Double-enforce RBAC on frontend even if cache existed
-      if (!isStaff) {
-        const currentFullName = normalizeVi(user?.fullName || '');
-        const dtCreatorNorm = normalizeVi(dt.creatorName || '');
-        if (currentFullName && dtCreatorNorm && currentFullName !== dtCreatorNorm) {
-          return;
+    if (Array.isArray(dbContext?.recentTickets)) {
+      dbContext.recentTickets.forEach((dt) => {
+        // Double-enforce RBAC on frontend even if cache existed
+        if (!isStaff) {
+          const currentFullName = normalizeVi(user?.fullName || '');
+          const dtCreatorNorm = normalizeVi(dt.creatorName || '');
+          if (currentFullName && dtCreatorNorm && currentFullName !== dtCreatorNorm) {
+            return;
+          }
+        } else if (role === 'AGENT') {
+          const currentFullName = normalizeVi(user?.fullName || '');
+          const dtAssigneeNorm = normalizeVi(String(dt.assigneeName || '').split('(')[0]);
+          if (
+            !dtAssigneeNorm ||
+            dtAssigneeNorm === 'chua phan cong' ||
+            (currentFullName && dtAssigneeNorm !== currentFullName)
+          ) {
+            return;
+          }
         }
-      } else if (role === 'AGENT') {
-        const currentFullName = normalizeVi(user?.fullName || '');
-        const dtAssigneeNorm = normalizeVi(String(dt.assigneeName || '').split('(')[0]);
-        if (!dtAssigneeNorm || dtAssigneeNorm === 'chua phan cong' || (currentFullName && dtAssigneeNorm !== currentFullName)) {
-          return;
-        }
-      }
-      const code = dt.ticketNumber || `TIK-${dt.id}`;
-      ticketMap.set(code.toUpperCase(), {
-        code,
-        title: dt.title || 'Yêu cầu hỗ trợ',
-        status: dt.status === 'PENDING' ? 'WAITING_USER' : dt.status || 'NEW',
-        priority: dt.priorityCode || 'MEDIUM',
-        category: dt.categoryName || 'Hỗ trợ kỹ thuật',
-        department: dt.departmentName || 'IT Operations',
-        creator: dt.creatorName || user?.fullName || 'Người dùng',
-        assignee: dt.assigneeName || 'Chưa phân công',
-        isBreached: Boolean(dt.slaBreached),
-        latestPublicReply: dt.latestPublicReply || '',
+        const code = dt.ticketNumber || `TIK-${dt.id}`;
+        ticketMap.set(code.toUpperCase(), {
+          code,
+          title: dt.title || 'Yêu cầu hỗ trợ',
+          status: dt.status === 'PENDING' ? 'WAITING_USER' : dt.status || 'NEW',
+          priority: dt.priorityCode || 'MEDIUM',
+          category: dt.categoryName || 'Hỗ trợ kỹ thuật',
+          department: dt.departmentName || 'IT Operations',
+          creator: dt.creatorName || user?.fullName || 'Người dùng',
+          assignee: dt.assigneeName || 'Chưa phân công',
+          isBreached: Boolean(dt.slaBreached),
+          latestPublicReply: dt.latestPublicReply || '',
+        });
+      });
+    }
+
+    localTickets.forEach((lt) => {
+      const code = String(lt.id || '').toUpperCase();
+      if (!code || ticketMap.has(code)) return;
+      const publicComments = (lt.comments || []).filter((c) => !c.isInternal);
+      const lastPublic =
+        publicComments.length > 0 ? publicComments[publicComments.length - 1] : null;
+      ticketMap.set(code, {
+        code: lt.id,
+        title: lt.title || 'Yêu cầu hỗ trợ',
+        status: lt.status === 'PENDING' ? 'WAITING_USER' : lt.status || 'NEW',
+        priority: lt.priority || 'MEDIUM',
+        category: lt.category || 'Hỗ trợ kỹ thuật',
+        department: lt.department || 'IT Operations',
+        creator: lt.creator || 'Người dùng',
+        assignee: lt.assignee || lt.assignedTo || 'Chưa phân công',
+        isBreached: Boolean(lt.isBreached),
+        latestPublicReply: lastPublic ? `${lastPublic.author}: ${lastPublic.content}` : '',
       });
     });
   }
 
-  localTickets.forEach((lt) => {
-    const code = String(lt.id || '').toUpperCase();
-    if (!code || ticketMap.has(code)) return;
-    const publicComments = (lt.comments || []).filter((c) => !c.isInternal);
-    const lastPublic =
-      publicComments.length > 0 ? publicComments[publicComments.length - 1] : null;
-    ticketMap.set(code, {
-      code: lt.id,
-      title: lt.title || 'Yêu cầu hỗ trợ',
-      status: lt.status === 'PENDING' ? 'WAITING_USER' : lt.status || 'NEW',
-      priority: lt.priority || 'MEDIUM',
-      category: lt.category || 'Hỗ trợ kỹ thuật',
-      department: lt.department || 'IT Operations',
-      creator: lt.creator || 'Người dùng',
-      assignee: lt.assignee || lt.assignedTo || 'Chưa phân công',
-      isBreached: Boolean(lt.isBreached),
-      latestPublicReply: lastPublic ? `${lastPublic.author}: ${lastPublic.content}` : '',
-    });
-  });
-
   const scopedTickets = Array.from(ticketMap.values());
 
-  // 3. Merge SLA Policies, Categories, and Departments
+  // 3. Merge SLA Policies, Categories, and Departments (only when allowReadSlaCatalog is ON)
   const adminState = useAdminStore.getState();
-  const slaPolicies =
-    Array.isArray(dbContext?.slaPolicies) && dbContext.slaPolicies.length > 0
-      ? dbContext.slaPolicies.map((s) => ({
-          name: s.name,
-          priority: s.priorityCode,
-          firstResponseMinutes: s.firstResponseMinutes,
-          resolutionMinutes: s.resolutionMinutes,
-        }))
-      : (adminState.slaPolicies || [])
-          .filter((p) => p.isActive !== false)
-          .map((p) => ({
-            name: p.name,
-            priority: p.priority,
-            firstResponseMinutes: p.firstResponseMinutes,
-            resolutionMinutes: p.resolutionMinutes,
-          }));
+  const slaPolicies = !activeConfig.allowReadSlaCatalog
+    ? []
+    : Array.isArray(dbContext?.slaPolicies) && dbContext.slaPolicies.length > 0
+    ? dbContext.slaPolicies.map((s) => ({
+        name: s.name,
+        priority: s.priorityCode,
+        firstResponseMinutes: s.firstResponseMinutes,
+        resolutionMinutes: s.resolutionMinutes,
+      }))
+    : (adminState.slaPolicies || [])
+        .filter((p) => p.isActive !== false)
+        .map((p) => ({
+          name: p.name,
+          priority: p.priority,
+          firstResponseMinutes: p.firstResponseMinutes,
+          resolutionMinutes: p.resolutionMinutes,
+        }));
 
-  const departments =
-    Array.isArray(dbContext?.departments) && dbContext.departments.length > 0
-      ? dbContext.departments
-      : (adminState.departments || []).filter((d) => d.isActive !== false).map((d) => d.name);
+  const departments = !activeConfig.allowReadSlaCatalog
+    ? []
+    : Array.isArray(dbContext?.departments) && dbContext.departments.length > 0
+    ? dbContext.departments
+    : (adminState.departments || []).filter((d) => d.isActive !== false).map((d) => d.name);
 
-  const categories =
-    Array.isArray(dbContext?.categories) && dbContext.categories.length > 0
-      ? dbContext.categories
-      : (adminState.categories || [])
-          .filter((c) => c.isActive !== false)
-          .map((c) => `${c.name} (${c.departmentName})`);
+  const categories = !activeConfig.allowReadSlaCatalog
+    ? []
+    : Array.isArray(dbContext?.categories) && dbContext.categories.length > 0
+    ? dbContext.categories
+    : (adminState.categories || [])
+        .filter((c) => c.isActive !== false)
+        .map((c) => `${c.name} (${c.departmentName})`);
 
   // 4. Rank KB articles & tickets against effectiveQuery (filtering generic noise words so non-KB issues are detected accurately)
   const tokens = tokenizeQuery(effectiveQuery, { excludeGenericNoise: true });
@@ -720,9 +769,10 @@ export async function gatherGroundedContext(
       ? 'PARTIAL'
       : 'NONE';
 
-  const externalReferences = Array.isArray(dbContext?.externalReferences)
-    ? dbContext.externalReferences
-    : [];
+  const externalReferences =
+    activeConfig.allowExternalSearch && Array.isArray(dbContext?.externalReferences)
+      ? dbContext.externalReferences
+      : [];
 
   const rankedTickets = scopedTickets
     .map((t) => {
@@ -738,45 +788,60 @@ export async function gatherGroundedContext(
     })
     .sort((a, b) => b.score - a.score);
 
-  // 5. Compute KPI counts strictly within caller's RBAC scope
+  // 5. Compute KPI counts strictly within caller's RBAC scope (and zeroed if DB read is OFF)
   const myFullNameNorm = normalizeVi(user?.fullName || '');
-  const useDbKpis = Boolean(dbContext) && (isStaff || dbContext.currentRole === 'CUSTOMER');
-  const kpis = {
-    total: useDbKpis ? Number(dbContext.totalScopedTickets) : scopedTickets.length,
-    open: useDbKpis
-      ? Number(dbContext.openTickets)
-      : scopedTickets.filter((t) => ['NEW', 'ASSIGNED', 'WAITING_USER'].includes(t.status)).length,
-    inProgress: useDbKpis
-      ? Number(dbContext.inProgressTickets)
-      : scopedTickets.filter((t) => t.status === 'IN_PROGRESS').length,
-    waitingUser: useDbKpis
-      ? Number(dbContext.waitingUserTickets)
-      : scopedTickets.filter((t) => t.status === 'WAITING_USER').length,
-    resolved: useDbKpis
-      ? Number(dbContext.resolvedTickets)
-      : scopedTickets.filter((t) => t.status === 'RESOLVED' || t.status === 'CLOSED').length,
-    breached: useDbKpis
-      ? Number(dbContext.slaBreachedTickets)
-      : scopedTickets.filter((t) => t.isBreached).length,
-    unassignedNew: isStaff
-      ? useDbKpis
-        ? Number(dbContext.unassignedNewTickets)
-        : scopedTickets.filter((t) => t.status === 'NEW').length
-      : 0,
-    myAssignedActive: isStaff
-      ? useDbKpis
-        ? Number(dbContext.myAssignedActiveTickets)
-        : myFullNameNorm
-        ? scopedTickets.filter(
-            (t) =>
-              !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status) &&
-              normalizeVi(t.assignee).includes(myFullNameNorm)
-          ).length
-        : 0
-      : 0,
-  };
+  const useDbKpis =
+    Boolean(activeConfig.allowReadDatabase) &&
+    Boolean(dbContext) &&
+    (isStaff || dbContext.currentRole === 'CUSTOMER');
+  const kpis = !activeConfig.allowReadDatabase
+    ? {
+        total: 0,
+        open: 0,
+        inProgress: 0,
+        waitingUser: 0,
+        resolved: 0,
+        breached: 0,
+        unassignedNew: 0,
+        myAssignedActive: 0,
+      }
+    : {
+        total: useDbKpis ? Number(dbContext.totalScopedTickets) : scopedTickets.length,
+        open: useDbKpis
+          ? Number(dbContext.openTickets)
+          : scopedTickets.filter((t) => ['NEW', 'ASSIGNED', 'WAITING_USER'].includes(t.status)).length,
+        inProgress: useDbKpis
+          ? Number(dbContext.inProgressTickets)
+          : scopedTickets.filter((t) => t.status === 'IN_PROGRESS').length,
+        waitingUser: useDbKpis
+          ? Number(dbContext.waitingUserTickets)
+          : scopedTickets.filter((t) => t.status === 'WAITING_USER').length,
+        resolved: useDbKpis
+          ? Number(dbContext.resolvedTickets)
+          : scopedTickets.filter((t) => t.status === 'RESOLVED' || t.status === 'CLOSED').length,
+        breached: useDbKpis
+          ? Number(dbContext.slaBreachedTickets)
+          : scopedTickets.filter((t) => t.isBreached).length,
+        unassignedNew: isStaff
+          ? useDbKpis
+            ? Number(dbContext.unassignedNewTickets)
+            : scopedTickets.filter((t) => t.status === 'NEW').length
+          : 0,
+        myAssignedActive: isStaff
+          ? useDbKpis
+            ? Number(dbContext.myAssignedActiveTickets)
+            : myFullNameNorm
+            ? scopedTickets.filter(
+                (t) =>
+                  !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status) &&
+                  normalizeVi(t.assignee).includes(myFullNameNorm)
+              ).length
+            : 0
+          : 0,
+      };
 
   return {
+    config: activeConfig,
     user,
     role,
     isStaff,
@@ -811,51 +876,77 @@ const formatDurationMinutes = (mins) => {
  * and never dumps unrequested system status.
  */
 const buildDynamicSystemPrompt = (ctx) => {
+  const cfg = ctx.config || DEFAULT_CHATBOT_CONFIG;
   const ticketBaseRoute = ctx.isStaff ? '/tickets' : '/portal/tickets';
   const kbBaseRoute = ctx.isStaff ? '/knowledge-base' : '/portal/faq';
   const createTicketRoute = ctx.isStaff ? '/tickets/new' : '/portal/create-ticket';
   const intent = ctx.intent || { type: 'TECHNICAL_OR_GENERAL' };
+  const botDisplayName = cfg.botName || 'Trợ Lý Kỹ Thuật HelpDesk';
+  const linkRule = cfg.allowMarkdownLinks
+    ? `Khi dẫn link nội bộ hệ thống dùng cú pháp [Tên hiển thị](/duong-dan) như [Tạo phiếu yêu cầu](${createTicketRoute}).`
+    : 'KHÔNG chèn cú pháp đường dẫn Markdown [Tên](/duong-dan) vào câu trả lời (chỉ nêu tên màn hình bằng chữ thuần).';
+  const styleRule =
+    cfg.responseStyle === 'DETAILED'
+      ? 'PHONG CÁCH TRÌNH BÀY: Giải thích chi tiết từng bước, nêu rõ mục đích từng thao tác và cách kiểm tra kết quả.'
+      : 'PHONG CÁCH TRÌNH BÀY: Ngắn gọn, súc tích, đi thẳng ngay vào trọng tâm câu hỏi, không lan man.';
 
   const sections = [
-    `Bạn là "Trợ Lý Kỹ Thuật HelpDesk" — trợ lý AI tư vấn trực tuyến của Hệ thống HelpDesk.`,
+    `Bạn là "${botDisplayName}" — trợ lý AI tư vấn trực tuyến của Hệ thống HelpDesk.`,
     `NGƯỜI DÙNG ĐANG CHAT HIỆN TẠI:
 - Họ tên: ${ctx.user?.fullName || 'Người dùng'} (Tài khoản: ${ctx.user?.username || 'guest'})
 - Vai trò đang đăng nhập (ROLE): ${ROLE_LABELS[ctx.role] || ctx.role}
-- Quyền hạn dữ liệu của vai trò này: ${ROLE_PERMISSION_RULES[ctx.role] || ROLE_PERMISSION_RULES.CUSTOMER}`,
+- Quyền hạn dữ liệu của vai trò này: ${ROLE_PERMISSION_RULES[ctx.role] || ROLE_PERMISSION_RULES.CUSTOMER}
+- Cấu hình nguồn dữ liệu hiện tại từ Quản trị viên: Đọc DB Phiếu = ${cfg.allowReadDatabase ? 'BẬT' : 'TẮT'} | Đọc Danh mục & SLA = ${cfg.allowReadSlaCatalog ? 'BẬT' : 'TẮT'} | Đọc Cơ sở tri thức nội bộ = ${cfg.allowReadKnowledgeBase ? 'BẬT' : 'TẮT'} | Tra cứu kỹ thuật ngoài = ${cfg.allowExternalSearch ? 'BẬT' : 'TẮT'}`,
     `6 NGUYÊN TẮC BẮT BUỘC LUÔN PHẢI NHỚ (KHÔNG BAO GIỜ ĐƯỢC VI PHẠM):
 1. KIỂM TRA VAI TRÒ (RBAC): Luôn đối chiếu vai trò (${ctx.role}) của người đang chat trước khi trả lời. Nếu người dùng hỏi thông tin nội bộ vượt quá quyền của vai trò ${ctx.role} (ví dụ CUSTOMER hỏi thống kê toàn hệ thống, hỏi phiếu của người khác, hoặc AGENT hỏi phiếu chưa phân công / quản trị user), phải từ chối lịch sự và nêu rõ giới hạn phân quyền của vai trò ${ctx.role}.
-2. CHỈ ĐỌC — KHÔNG TỰ Ý XỬ LÝ DỮ LIỆU & DB: Bạn hoạt động ở chế độ CHỈ ĐỌC đối với Cơ sở dữ liệu hệ thống. TUYỆT ĐỐI KHÔNG tự thêm/sửa/xóa/phân công/đóng/duyệt bất kỳ phiếu hay bản ghi nào trong DB, và KHÔNG BAO GIỜ giả vờ rằng bạn đã cập nhật DB. Nếu người dùng yêu cầu thay đổi dữ liệu, hãy nói rõ bạn là trợ lý chỉ đọc và dẫn link màn hình để họ tự thao tác nếu đúng quyền.
-3. HỎI GÌ TRẢ LỜI ĐÚNG TRỌNG TÂM CÁI ĐÓ: Chỉ trả lời trực tiếp, rõ ràng đúng vấn đề người dùng vừa nhắn. Nếu người dùng chỉ chào hỏi xã giao ("Hi", "Chào bạn", "Alo"...) hoặc cảm ơn, CHỈ chào lại ngắn gọn 1-2 câu và hỏi họ cần hỗ trợ gì — TUYỆT ĐỐI CẤM tự động liệt kê thống kê số lượng phiếu, cảnh báo quá hạn SLA hay danh sách menu 1-2-3 khi người dùng chưa hỏi.
-4. KHÔNG BỊA ĐẶT DỮ LIỆU NỘI BỘ: Đối với dữ liệu nội bộ (mã phiếu TIK-..., trạng thái phiếu, số liệu thống kê, quy định SLA nội bộ), chỉ sử dụng đúng dữ liệu có trong ngữ cảnh hệ thống đính kèm; không tự bịa mã phiếu hay thông số nội bộ không tồn tại.
-5. TÌM TÒI, SUY LUẬN CHUYÊN SÂU & XÁC MINH RÕ VẤN ĐỀ KHI CƠ SỞ TRI THỨC CHƯA CÓ SẴN: Khi người dùng hỏi sự cố kỹ thuật, lỗi phần mềm, phần cứng, mạng hoặc nghiệp vụ CNTT mà Cơ sở tri thức nội bộ CHƯA có bài viết khớp sẵn, bạn TUYỆT ĐỐI KHÔNG từ chối cụt lủn. Bạn PHẢI kết hợp nguồn tài liệu kỹ thuật tra cứu được (nếu đính kèm bên dưới) cùng tư duy suy luận chẩn đoán kỹ thuật để hướng dẫn giải quyết chính xác, ĐỒNG THỜI BẮT BUỘC XÁC MINH VẤN ĐỀ RÕ RÀNG (kiểm chứng triệu chứng, mã lỗi, môi trường hoặc hỏi làm rõ nếu mô tả còn mơ hồ, tránh phán đoán mù quáng gây rủi ro).
-6. ĐỊNH DẠNG SẠCH: Không dùng bất kỳ emoji nào. Không nhắc tên Gemini/OpenAI/ChatGPT. Khi dẫn link nội bộ hệ thống dùng cú pháp [Tên hiển thị](/duong-dan) như [Tạo phiếu yêu cầu](${createTicketRoute}).`,
+2. CHỈ ĐỌC — KHÔNG TỰ Ý XỬ LÝ DỮ LIỆU & DB: Bạn hoạt động ở chế độ CHỈ ĐỌC đối với Cơ sở dữ liệu hệ thống. TUYỆT ĐỐI KHÔNG tự thêm/sửa/xóa/phân công/đóng/duyệt bất kỳ phiếu hay bản ghi nào trong DB, và KHÔNG BAO GIỜ giả vờ rằng bạn đã cập nhật DB. Nếu người dùng yêu cầu thay đổi dữ liệu, hãy nói rõ bạn là trợ lý chỉ đọc và hướng dẫn họ tự thao tác trên giao diện nếu đúng quyền.
+3. HỎI GÌ TRẢ LỜI ĐÚNG TRỌNG TÂM CÁI ĐÓ: Chỉ trả lời trực tiếp, rõ ràng đúng vấn đề người dùng vừa nhắn. Nếu người dùng chỉ chào hỏi xã giao ("Hi", "Chào bạn", "Alo"...) hoặc cảm ơn, CHỈ chào lại ngắn gọn 1-2 câu và hỏi họ cần hỗ trợ gì — TUYỆT ĐỐI CẤM tự động liệt kê thống kê số lượng phiếu, cảnh báo quá hạn SLA hay danh sách menu 1-2-3 khi người dùng chưa hỏi. ${styleRule}
+4. KHÔNG BỊA ĐẶT DỮ LIỆU NỘI BỘ: Đối với dữ liệu nội bộ (mã phiếu TIK-..., trạng thái phiếu, số liệu thống kê, quy định SLA nội bộ), chỉ sử dụng đúng dữ liệu có trong ngữ cảnh hệ thống đính kèm; nếu Quản trị viên đang TẮT quyền đọc DB hoặc TẮT quyền đọc Cơ sở tri thức thì nói rõ quyền đó đang tạm tắt, tuyệt đối không tự bịa mã phiếu hay thông số nội bộ.
+5. TÌM TÒI, SUY LUẬN CHUYÊN SÂU & XÁC MINH VẤN ĐỀ KHI CƠ SỞ TRI THỨC CHƯA CÓ SẴN: Khi người dùng hỏi sự cố kỹ thuật, lỗi phần mềm, phần cứng, mạng hoặc nghiệp vụ CNTT mà Cơ sở tri thức nội bộ chưa có bài viết khớp sẵn, bạn không từ chối cụt lủn mà kết hợp nguồn tài liệu kỹ thuật tra cứu được (nếu đính kèm bên dưới) cùng tư duy suy luận kỹ thuật để hướng dẫn giải quyết chính xác${cfg.requireProblemVerification ? ', ĐỒNG THỜI BẮT BUỘC XÁC MINH VẤN ĐỀ RÕ RÀNG (kiểm chứng triệu chứng, mã lỗi, môi trường hoặc hỏi làm rõ nếu mô tả còn mơ hồ)' : ''}.
+6. ĐỊNH DẠNG SẠCH: Không dùng bất kỳ emoji nào. Không nhắc tên Gemini/OpenAI/ChatGPT. ${linkRule}`,
   ];
+
+  if (cfg.customSystemInstructions && cfg.customSystemInstructions.trim()) {
+    sections.push(
+      `CHỈ THỊ NGHIỆP VỤ BỔ SUNG TỪ QUẢN TRỊ VIÊN HỆ THỐNG (TUÂN THỦ NGHIÊM NGẶT TRONG PHẠM VI AN TOÀN CHỈ ĐỌC & RBAC):\n${cfg.customSystemInstructions.trim()}`
+    );
+  }
 
   // Attach ONLY the data slice needed for the current message intent
   if (intent.type === 'SPECIFIC_TICKET' && intent.ticketCode) {
-    const found = ctx.allScopedTickets.find(
-      (t) => String(t.code).toUpperCase() === intent.ticketCode
-    );
-    if (found) {
+    if (!cfg.allowReadDatabase) {
       sections.push(
-        `DỮ LIỆU PHIẾU ĐƯỢC YÊU CẦU TRA CỨU (ĐÃ KIỂM TRA HỢP LỆ THEO QUYỀN ${ctx.role}):
+        `TRẠNG THÁI QUYỀN TRUY CẬP CƠ SỞ DỮ LIỆU: Quản trị viên hiện đang TẮT quyền đọc Cơ sở dữ liệu Phiếu hỗ trợ của Chatbot. Hãy thông báo rõ rằng tính năng tra cứu trực tiếp mã phiếu ${intent.ticketCode} qua Chatbot hiện đang được Quản trị viên tạm tắt, và mời người dùng kiểm tra trực tiếp tại màn hình Danh sách phiếu hỗ trợ.`
+      );
+    } else {
+      const found = ctx.allScopedTickets.find(
+        (t) => String(t.code).toUpperCase() === intent.ticketCode
+      );
+      if (found) {
+        sections.push(
+          `DỮ LIỆU PHIẾU ĐƯỢC YÊU CẦU TRA CỨU (ĐÃ KIỂM TRA HỢP LỆ THEO QUYỀN ${ctx.role}):
 - Mã phiếu: [${found.code}](${ticketBaseRoute}/${found.code})
 - Tiêu đề: ${found.title}
 - Trạng thái: ${STATUS_LABELS[found.status] || found.status}
 - Mức ưu tiên: ${found.priority}${found.isBreached ? ' (Đang quá hạn SLA)' : ''}
 - Phòng ban / Danh mục: ${found.department} — ${found.category}
 - Người phụ trách: ${found.assignee}${
-          found.latestPublicReply ? `\n- Phản hồi công khai mới nhất: ${found.latestPublicReply}` : ''
-        }`
-      );
-    } else {
-      sections.push(
-        `KẾT QUẢ KIỂM TRA PHÂN QUYỀN CHO MÃ PHIẾU ${intent.ticketCode}:
+            found.latestPublicReply ? `\n- Phản hồi công khai mới nhất: ${found.latestPublicReply}` : ''
+          }`
+        );
+      } else {
+        sections.push(
+          `KẾT QUẢ KIỂM TRA PHÂN QUYỀN CHO MÃ PHIẾU ${intent.ticketCode}:
 - Không tồn tại trong phạm vi quyền xem của tài khoản ${ctx.user?.username || ''} (vai trò ${ctx.role}). Hãy thông báo rõ không tìm thấy phiếu ${intent.ticketCode} trong phạm vi quyền truy cập của họ.`
-      );
+        );
+      }
     }
   } else if (intent.type === 'TICKET_SUMMARY') {
-    if (!ctx.isStaff && intent.asksSystemWideStats) {
+    if (!cfg.allowReadDatabase) {
+      sections.push(
+        `TRẠNG THÁI QUYỀN TRUY CẬP CƠ SỞ DỮ LIỆU: Quản trị viên hiện đang TẮT quyền đọc Cơ sở dữ liệu Phiếu hỗ trợ của Chatbot. Hãy thông báo lịch sự rằng Chatbot hiện không được cấp quyền đọc danh sách/thống kê phiếu từ DB và hướng dẫn người dùng xem trực tiếp trên trang Danh sách phiếu.`
+      );
+    } else if (!ctx.isStaff && intent.asksSystemWideStats) {
       sections.push(
         `CẢNH BÁO PHÂN QUYỀN: Người dùng có vai trò CUSTOMER nhưng đang hỏi thống kê toàn hệ thống/hàng đợi chung. Hãy từ chối cung cấp số liệu toàn hệ thống do giới hạn phân quyền CUSTOMER, và chỉ thông báo rằng họ hiện có ${ctx.kpis.total} phiếu cá nhân tại [Phiếu hỗ trợ của tôi](/portal/my-tickets).`
       );
@@ -887,27 +978,35 @@ ${ticketLines}`
   } else if (intent.type === 'ROLE_RBAC') {
     sections.push(
       `MA TRẬN PHÂN QUYỀN 4 VAI TRÒ HỆ THỐNG HELPDESK:
-- Quản trị viên Hệ thống (ADMIN): Toàn quyền cấu hình Người dùng (/admin/users), Phòng ban (/admin/departments), Danh mục (/admin/categories), Chính sách SLA (/admin/sla-policies), Báo cáo (/reports), điều phối/xử lý Ticket và Cơ sở tri thức.
+- Quản trị viên Hệ thống (ADMIN): Toàn quyền cấu hình Người dùng (/admin/users), Phòng ban (/admin/departments), Danh mục (/admin/categories), Chính sách SLA (/admin/sla-policies), Quản lý Chatbot AI (/admin/chatbot), Báo cáo (/reports), điều phối/xử lý Ticket và Cơ sở tri thức.
 - Quản lý / Trưởng bộ phận (MANAGER): Điều phối, phân công/thu hồi Ticket, chỉnh mức ưu tiên SLA, giám sát leo thang P1, xem Báo cáo (/reports), phê duyệt đăng ký và tạo tài khoản Nhân viên/Kỹ thuật viên (/admin/users).
 - Kỹ thuật viên / Nhân viên phụ trách (AGENT): Chỉ xem, trao đổi và xử lý các phiếu được Quản lý hoặc Admin phân công trực tiếp cho mình (/tickets), phản hồi công khai & ghi chú nội bộ, tạm dừng SLA khi chờ người dùng, ghi nhận nguyên nhân/giải pháp và quản lý bài viết Cơ sở tri thức (/knowledge-base).
 - Cán bộ / Nhân viên (CUSTOMER): Dùng Cổng tự phục vụ (/portal), tra cứu FAQ (/portal/faq), tạo phiếu mới (/portal/create-ticket), chỉ xem và phản hồi trên phiếu của chính mình (/portal/my-tickets), hủy phiếu khi chưa tiếp nhận, mở lại phiếu hoặc đánh giá CSAT khi đóng.`
     );
   } else if (intent.type === 'SLA_POLICY') {
-    const slaLines = ctx.slaPolicies
-      .map(
-        (s) =>
-          `- ${s.name} (${s.priority}): Phản hồi đầu tiên <= ${formatDurationMinutes(
-            s.firstResponseMinutes
-          )}, Giải quyết <= ${formatDurationMinutes(s.resolutionMinutes)}`
-      )
-      .join('\n');
-    sections.push(
-      `CHÍNH SÁCH CAM KẾT SLA HIỆN HÀNH:\n${slaLines}\n- Lưu ý: Trạng thái Chờ phản hồi người dùng (WAITING_USER) tạm dừng đồng hồ SLA cho tới khi người dùng phản hồi.`
-    );
+    if (!cfg.allowReadSlaCatalog) {
+      sections.push(
+        `TRẠNG THÁI QUYỀN ĐỌC CẤU HÌNH SLA: Quản trị viên hiện đang TẮT quyền đọc Danh mục & Chính sách SLA của Chatbot. Hãy thông báo rõ quyền tra cứu bảng cấu hình SLA tự động qua Chatbot đang tạm tắt.`
+      );
+    } else {
+      const slaLines = ctx.slaPolicies
+        .map(
+          (s) =>
+            `- ${s.name} (${s.priority}): Phản hồi đầu tiên <= ${formatDurationMinutes(
+              s.firstResponseMinutes
+            )}, Giải quyết <= ${formatDurationMinutes(s.resolutionMinutes)}`
+        )
+        .join('\n');
+      sections.push(
+        `CHÍNH SÁCH CAM KẾT SLA HIỆN HÀNH:\n${slaLines}\n- Lưu ý: Trạng thái Chờ phản hồi người dùng (WAITING_USER) tạm dừng đồng hồ SLA cho tới khi người dùng phản hồi.`
+      );
+    }
   } else if (intent.type === 'TECHNICAL_OR_GENERAL') {
     const clarity = ctx.problemClarity || evaluateProblemClarity(ctx.effectiveQuery || '');
     const extLines =
-      Array.isArray(ctx.externalReferences) && ctx.externalReferences.length > 0
+      cfg.allowExternalSearch &&
+      Array.isArray(ctx.externalReferences) &&
+      ctx.externalReferences.length > 0
         ? ctx.externalReferences
             .map(
               (ref, i) =>
@@ -916,7 +1015,7 @@ ${ticketLines}`
             .join('\n\n')
         : '';
 
-    if (ctx.kbMatchLevel === 'STRONG') {
+    if (cfg.allowReadKnowledgeBase && ctx.kbMatchLevel === 'STRONG') {
       const relevantArticles = ctx.topArticles.filter((a) => a.score >= 8);
       const kbText = relevantArticles
         .map(
@@ -930,19 +1029,25 @@ ${ticketLines}`
         `TÀI LIỆU CƠ SỞ TRI THỨC NỘI BỘ KHỚP TRỰC TIẾP (ƯU TIÊN ÁP DỤNG THEO QUY CHUẨN ĐƠN VỊ, ĐỒNG THỜI XÁC MINH TRIỆU CHỨNG CỦA NGƯỜI DÙNG CÓ KHỚP TRƯỚC KHI THỰC HIỆN):\n${kbText}`
       );
     } else {
-      const partialArticles = ctx.topArticles.filter((a) => a.score >= 8);
-      if (partialArticles.length > 0) {
-        const partialText = partialArticles
-          .map(
-            (art) =>
-              `[Tài liệu nội bộ gần nhất ID ${art.id}] ${art.title} — Link: [Xem bài viết liên quan](${kbBaseRoute}?article=${art.id})\n${String(
-                art.content || ''
-              ).slice(0, 700)}`
-          )
-          .join('\n\n');
+      if (!cfg.allowReadKnowledgeBase) {
         sections.push(
-          `TÀI LIỆU NỘI BỘ LIÊN QUAN MỘT PHẦN (CHƯA BAO PHỦ HOÀN TOÀN VẤN ĐỀ NGƯỜI DÙNG NÊU):\n${partialText}`
+          `TRẠNG THÁI CƠ SỞ TRI THỨC NỘI BỘ: Quản trị viên hiện đang TẮT quyền đọc Cơ sở tri thức nội bộ (KB RAG) của Chatbot. Hãy hỗ trợ người dùng dựa trên kiến thức chuyên môn CNTT chuẩn xác (và nguồn tham khảo bên ngoài nếu có), tuyệt đối không trích dẫn bài viết nội bộ.`
         );
+      } else {
+        const partialArticles = ctx.topArticles.filter((a) => a.score >= 8);
+        if (partialArticles.length > 0) {
+          const partialText = partialArticles
+            .map(
+              (art) =>
+                `[Tài liệu nội bộ gần nhất ID ${art.id}] ${art.title} — Link: [Xem bài viết liên quan](${kbBaseRoute}?article=${art.id})\n${String(
+                  art.content || ''
+                ).slice(0, 700)}`
+            )
+            .join('\n\n');
+          sections.push(
+            `TÀI LIỆU NỘI BỘ LIÊN QUAN MỘT PHẦN (CHƯA BAO PHỦ HOÀN TOÀN VẤN ĐỀ NGƯỜI DÙNG NÊU):\n${partialText}`
+          );
+        }
       }
 
       if (extLines) {
@@ -951,21 +1056,21 @@ ${ticketLines}`
         );
       }
 
-      if (clarity.needsVerificationFirst) {
+      if (cfg.requireProblemVerification && clarity.needsVerificationFirst) {
         sections.push(
-          `CHẾ ĐỘ XÁC MINH VẤN ĐỀ & CHẨN ĐOÁN SƠ BỘ (VẤN ĐỀ CHƯA CÓ TRONG CƠ SỞ TRI THỨC NỘI BỘ VÀ MÔ TẢ CÒN THIẾU CHI TIẾT ĐỊNH DANH):
-- Bước 1 (Thông báo rõ ràng): Cho biết sự cố này hiện chưa có tài liệu dựng sẵn trong Cơ sở tri thức nội bộ nên Trợ lý AI sẽ hỗ trợ phân tích suy luận trực tiếp, tuy nhiên cần xác minh rõ triệu chứng trước để đảm bảo hướng xử lý chính xác và an toàn.
+          `CHẾ ĐỘ XÁC MINH VẤN ĐỀ & CHẨN ĐOÁN SƠ BỘ (MÔ TẢ SỰ CỐ CÒN THIẾU CHI TIẾT ĐỊNH DANH):
+- Bước 1 (Thông báo rõ ràng): Cho biết để đảm bảo hướng xử lý chính xác và an toàn dữ liệu, cần xác minh rõ triệu chứng trước.
 - Bước 2 (Câu hỏi xác minh vấn đề bắt buộc — hỏi ngắn gọn 2 đến 4 ý): Yêu cầu người dùng làm rõ: ${clarity.missingAspects.join('; ')}.
-- Bước 3 (Suy luận các hướng kiểm tra sơ bộ an toàn): Phân tích nhanh 2-3 nguyên nhân phổ biến nhất ứng với mô tả ban đầu và hướng dẫn các bước kiểm tra sơ bộ hoàn toàn an toàn (không làm mất dữ liệu) theo từng trường hợp ("Nếu gặp dấu hiệu A -> kiểm tra...", "Nếu gặp dấu hiệu B -> kiểm tra...") để người dùng đối chiếu ngay.`
+- Bước 3 (Suy luận các hướng kiểm tra sơ bộ an toàn): Phân tích nhanh 2-3 nguyên nhân phổ biến nhất ứng với mô tả ban đầu và hướng dẫn các bước kiểm tra sơ bộ hoàn toàn an toàn theo từng trường hợp để người dùng đối chiếu ngay.`
         );
       } else {
         sections.push(
-          `CHẾ ĐỘ TÌM TÒI, SUY LUẬN KỸ THUẬT CHUYÊN SÂU & XÁC MINH CHẨN ĐOÁN (VẤN ĐỀ CHƯA CÓ SẴN TRONG CƠ SỞ TRI THỨC NỘI BỘ):
-Trình bày câu trả lời mạch lạc, chuyên nghiệp theo đúng 4 phần sau:
-- **1. Xác minh & Nhận diện vấn đề**: Nêu rõ vấn đề này chưa có bài viết sẵn trong Cơ sở tri thức nội bộ nên Trợ lý AI tổng hợp từ tra cứu kỹ thuật và suy luận chuyên môn. Tóm tắt chính xác bản chất lỗi/sự cố và nêu **1-2 bước kiểm chứng nhanh** (dấu hiệu nhận biết, môi trường áp dụng hoặc lệnh kiểm tra trạng thái) để người dùng xác nhận đúng 100% trường hợp của mình trước khi can thiệp.
+          `CHẾ ĐỘ SUY LUẬN KỸ THUẬT & HƯỚNG DẪN KHẮC PHỤC:
+Trình bày câu trả lời mạch lạc, chuyên nghiệp theo các phần rõ ràng:
+- **1. Nhận diện & Kiểm chứng vấn đề**: Tóm tắt bản chất lỗi/sự cố và nêu bước kiểm chứng nhanh để người dùng đối chiếu đúng trường hợp của mình.
 - **2. Phân tích nguyên nhân gốc rễ**: Suy luận các nguyên nhân khả dĩ nhất xếp theo mức độ phổ biến.
 - **3. Hướng dẫn khắc phục từng bước chính xác**: Các bước thao tác cụ thể, an toàn dữ liệu. Phân biệt rõ thao tác người dùng tự làm được và thao tác yêu cầu quyền Quản trị viên (Administrator / IT).
-- **4. Kiểm tra kết quả & Chuyển hỗ trợ**: Mời người dùng phản hồi kết quả kiểm chứng (hoặc gửi nguyên văn mã lỗi khác nếu triệu chứng thực tế khác biệt) để AI suy luận tiếp; nếu cần kỹ thuật viên xử lý trực tiếp tại máy, dẫn link [Tạo phiếu yêu cầu hỗ trợ](${createTicketRoute}).`
+- **4. Kiểm tra kết quả & Chuyển hỗ trợ**: Mời người dùng phản hồi kết quả kiểm chứng; nếu cần kỹ thuật viên xử lý trực tiếp tại máy, hướng dẫn gửi phiếu yêu cầu hỗ trợ.`
         );
       }
     }
@@ -978,18 +1083,37 @@ Trình bày câu trả lời mạch lạc, chuyên nghiệp theo đúng 4 phần
  * Deterministic Grounded Responder (0ms fallback & strict RBAC / read-only enforcement).
  */
 export function buildGroundedLocalAnswer(userMessage = '', ctx) {
+  const cfg = ctx?.config || DEFAULT_CHATBOT_CONFIG;
+  const finish = (rawText) => stripInternalLinksIfDisabled(rawText, cfg.allowMarkdownLinks);
+
+  if (!cfg.enabled) {
+    return finish(cfg.maintenanceMessage || DEFAULT_CHATBOT_CONFIG.maintenanceMessage);
+  }
+  if (!isRoleAllowedForChatbot(cfg, ctx?.role)) {
+    return finish(
+      `Tài khoản vai trò **${ROLE_LABELS[ctx?.role] || ctx?.role}** hiện đang tạm khóa quyền sử dụng Chatbot AI theo cấu hình của Quản trị viên. Vui lòng gửi phiếu yêu cầu hỗ trợ để được kỹ thuật viên phục vụ trực tiếp.`
+    );
+  }
+
   const qNorm = normalizeVi(userMessage);
   const ticketBaseRoute = ctx.isStaff ? '/tickets' : '/portal/tickets';
   const kbBaseRoute = ctx.isStaff ? '/knowledge-base' : '/portal/faq';
   const createTicketRoute = ctx.isStaff ? '/tickets/new' : '/portal/create-ticket';
+  const ticketListRoute = ctx.isStaff ? '/tickets' : '/portal/my-tickets';
   const intent = ctx.intent || classifyQueryIntent(userMessage);
 
   // 0. Casual Greeting — concise, polite, ZERO unrequested DB/ticket dump
   if (intent.type === 'CASUAL_GREETING') {
     if (/(cam on|thank|thanks)/.test(qNorm)) {
-      return `Rất vui được hỗ trợ **${ctx.user?.fullName || 'bạn'}**. Nếu cần tra cứu thêm thông tin phiếu hoặc hướng dẫn kỹ thuật, bạn cứ nhắn nhé.`;
+      return finish(
+        `Rất vui được hỗ trợ **${ctx.user?.fullName || 'bạn'}**. Nếu cần tra cứu thêm thông tin hoặc hướng dẫn kỹ thuật, bạn cứ nhắn nhé.`
+      );
     }
-    return `Xin chào **${ctx.user?.fullName || 'bạn'}** (${ROLE_LABELS[ctx.role] || ctx.role}). Tôi có thể hỗ trợ bạn tra cứu thông tin gì?`;
+    return finish(
+      `Xin chào **${ctx.user?.fullName || 'bạn'}** (${ROLE_LABELS[ctx.role] || ctx.role}). Tôi là **${
+        cfg.botName || 'Trợ Lý Kỹ Thuật HelpDesk'
+      }**, tôi có thể hỗ trợ bạn vấn đề gì?`
+    );
   }
 
   // 1. Read-Only DB Mutation Refusal
@@ -999,22 +1123,37 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
       : ctx.isStaff
       ? '[Danh sách phiếu hỗ trợ](/tickets)'
       : '[Phiếu hỗ trợ của tôi](/portal/my-tickets)';
-    return `Tôi là **Trợ Lý Kỹ Thuật HelpDesk** hoạt động ở chế độ **chỉ đọc và tư vấn** theo phân quyền **${
-      ROLE_LABELS[ctx.role] || ctx.role
-    }** — tuyệt đối không tự ý xử lý, chỉnh sửa hay can thiệp trực tiếp vào dữ liệu trong Cơ sở dữ liệu (DB).\n- Nếu tài khoản của bạn có thẩm quyền cho thao tác này, vui lòng thực hiện trực tiếp trên giao diện tại ${targetLink}.`;
+    return finish(
+      `Tôi là **${cfg.botName || 'Trợ Lý Kỹ Thuật HelpDesk'}** hoạt động ở chế độ **chỉ đọc và tư vấn** theo phân quyền **${
+        ROLE_LABELS[ctx.role] || ctx.role
+      }** — tuyệt đối không tự ý xử lý, chỉnh sửa hay can thiệp trực tiếp vào dữ liệu trong Cơ sở dữ liệu (DB).\n- Nếu tài khoản của bạn có thẩm quyền cho thao tác này, vui lòng thực hiện trực tiếp trên giao diện tại ${targetLink}.`
+    );
   }
 
   // 2. Specific Ticket Code Lookup (TIK-... or HD-...)
   if (intent.type === 'SPECIFIC_TICKET' && intent.ticketCode) {
+    if (!cfg.allowReadDatabase) {
+      return finish(
+        `Quyền đọc Cơ sở dữ liệu Phiếu hỗ trợ của **${
+          cfg.botName || 'Chatbot AI'
+        }** hiện đang được Quản trị viên **tạm tắt**.\n- Vui lòng kiểm tra trực tiếp mã phiếu **${
+          intent.ticketCode
+        }** tại [Danh sách phiếu hỗ trợ](${ticketListRoute}).`
+      );
+    }
     const targetCode = intent.ticketCode;
     const found = ctx.allScopedTickets.find((t) => String(t.code).toUpperCase() === targetCode);
     if (!found) {
       if (ctx.role === 'AGENT') {
-        return `Không tìm thấy phiếu mã **${targetCode}** trong danh sách phiếu được phân công cho bạn (**${ROLE_LABELS.AGENT}**). Theo quy định phân quyền, Nhân viên phụ trách chỉ được xem và xử lý các phiếu đã được Quản lý / Admin giao trực tiếp tại [Phiếu được giao](/tickets).`;
+        return finish(
+          `Không tìm thấy phiếu mã **${targetCode}** trong danh sách phiếu được phân công cho bạn (**${ROLE_LABELS.AGENT}**). Theo quy định phân quyền, Nhân viên phụ trách chỉ được xem và xử lý các phiếu đã được Quản lý / Admin giao trực tiếp tại [Phiếu được giao](/tickets).`
+        );
       }
-      return `Không tìm thấy phiếu mã **${targetCode}** trong phạm vi quyền truy cập tài khoản của bạn (${
-        ROLE_LABELS[ctx.role] || ctx.role
-      }). Nếu bạn là Cán bộ / Nhân viên, hệ thống chỉ cho phép tra cứu các phiếu do chính tài khoản của bạn khởi tạo tại [Danh sách phiếu của tôi](/portal/my-tickets).`;
+      return finish(
+        `Không tìm thấy phiếu mã **${targetCode}** trong phạm vi quyền truy cập tài khoản của bạn (${
+          ROLE_LABELS[ctx.role] || ctx.role
+        }). Nếu bạn là Cán bộ / Nhân viên, hệ thống chỉ cho phép tra cứu các phiếu do chính tài khoản của bạn khởi tạo tại [Danh sách phiếu của tôi](/portal/my-tickets).`
+      );
     }
     const lines = [
       `Thông tin phiếu **${found.code}**:`,
@@ -1028,17 +1167,28 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
       lines.push(`- **Phản hồi gần nhất**: ${found.latestPublicReply}`);
     }
     lines.push(`- **Xem chi tiết**: [Mở phiếu ${found.code}](${ticketBaseRoute}/${found.code})`);
-    return lines.join('\n');
+    return finish(lines.join('\n'));
   }
 
   // 3. Ticket Summary / Queue Query
   if (intent.type === 'TICKET_SUMMARY') {
+    if (!cfg.allowReadDatabase) {
+      return finish(
+        `Quyền đọc Cơ sở dữ liệu Phiếu hỗ trợ của **${
+          cfg.botName || 'Chatbot AI'
+        }** hiện đang được Quản trị viên **tạm tắt**.\n- Vui lòng theo dõi trực tiếp tại [Danh sách phiếu hỗ trợ](${ticketListRoute}).`
+      );
+    }
     if (!ctx.isStaff && intent.asksSystemWideStats) {
-      return `Tài khoản của bạn đang ở vai trò **${ROLE_LABELS.CUSTOMER}**, không có quyền xem thống kê phiếu toàn hệ thống hay hàng đợi nội bộ của bộ phận IT.\n- Bạn hiện có **${ctx.kpis.total}** phiếu cá nhân, có thể xem tại [Phiếu hỗ trợ của tôi](/portal/my-tickets).`;
+      return finish(
+        `Tài khoản của bạn đang ở vai trò **${ROLE_LABELS.CUSTOMER}**, không có quyền xem thống kê phiếu toàn hệ thống hay hàng đợi nội bộ của bộ phận IT.\n- Bạn hiện có **${ctx.kpis.total}** phiếu cá nhân, có thể xem tại [Phiếu hỗ trợ của tôi](/portal/my-tickets).`
+      );
     }
     if (!ctx.isStaff) {
       if (ctx.allScopedTickets.length === 0) {
-        return `Tài khoản **${ctx.user?.fullName || 'bạn'}** hiện chưa có phiếu yêu cầu hỗ trợ nào.\n- Gửi yêu cầu mới tại [Tạo phiếu yêu cầu hỗ trợ](${createTicketRoute}).`;
+        return finish(
+          `Tài khoản **${ctx.user?.fullName || 'bạn'}** hiện chưa có phiếu yêu cầu hỗ trợ nào.\n- Gửi yêu cầu mới tại [Tạo phiếu yêu cầu hỗ trợ](${createTicketRoute}).`
+        );
       }
       const listLines = ctx.allScopedTickets.slice(0, 5).map(
         (t) =>
@@ -1046,15 +1196,19 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
             STATUS_LABELS[t.status] || t.status
           } (Phụ trách: ${t.assignee})`
       );
-      return [
-        `Phiếu hỗ trợ cá nhân của **${ctx.user?.fullName || 'bạn'}** (Tổng: **${ctx.kpis.total}** | Đang xử lý: **${ctx.kpis.inProgress}** | Chờ bạn phản hồi: **${ctx.kpis.waitingUser}** | Đã giải quyết/Đóng: **${ctx.kpis.resolved}**):`,
-        ...listLines,
-        `Xem danh sách tại [Phiếu hỗ trợ của tôi](/portal/my-tickets).`,
-      ].join('\n');
+      return finish(
+        [
+          `Phiếu hỗ trợ cá nhân của **${ctx.user?.fullName || 'bạn'}** (Tổng: **${ctx.kpis.total}** | Đang xử lý: **${ctx.kpis.inProgress}** | Chờ bạn phản hồi: **${ctx.kpis.waitingUser}** | Đã giải quyết/Đóng: **${ctx.kpis.resolved}**):`,
+          ...listLines,
+          `Xem danh sách tại [Phiếu hỗ trợ của tôi](/portal/my-tickets).`,
+        ].join('\n')
+      );
     }
 
     if (ctx.role === 'AGENT' && intent.asksSystemWideStats) {
-      return `Tài khoản của bạn đang ở vai trò **${ROLE_LABELS.AGENT}**, chỉ có quyền xem và xử lý các phiếu được Quản lý / Admin phân công trực tiếp cho mình (không có quyền xem toàn bộ hàng đợi chưa phân công hoặc phiếu của nhân sự khác).\n- Bạn hiện có **${ctx.kpis.total}** phiếu được giao, xem chi tiết tại [Phiếu được giao](/tickets).`;
+      return finish(
+        `Tài khoản của bạn đang ở vai trò **${ROLE_LABELS.AGENT}**, chỉ có quyền xem và xử lý các phiếu được Quản lý / Admin phân công trực tiếp cho mình (không có quyền xem toàn bộ hàng đợi chưa phân công hoặc phiếu của nhân sự khác).\n- Bạn hiện có **${ctx.kpis.total}** phiếu được giao, xem chi tiết tại [Phiếu được giao](/tickets).`
+      );
     }
     if (ctx.role === 'AGENT') {
       const assignedOpenList = ctx.allScopedTickets
@@ -1066,12 +1220,16 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
               STATUS_LABELS[t.status] || t.status
             } | Ưu tiên: **${t.priority}**${t.isBreached ? ' (Quá hạn SLA)' : ''}`
         );
-      return [
-        `Phiếu được phân công cho **${ctx.user?.fullName || 'bạn'}** (${ROLE_LABELS.AGENT}):`,
-        `- **Tổng phiếu được giao**: ${ctx.kpis.total} | **Đang xử lý**: ${ctx.kpis.inProgress} | **Chờ người dùng**: ${ctx.kpis.waitingUser} | **Quá hạn SLA**: ${ctx.kpis.breached}`,
-        ...(assignedOpenList.length > 0 ? ['Các phiếu đang phụ trách:', ...assignedOpenList] : ['Hiện không có phiếu đang mở nào chờ bạn xử lý.']),
-        `Xem chi tiết tại [Phiếu được giao](/tickets).`,
-      ].join('\n');
+      return finish(
+        [
+          `Phiếu được phân công cho **${ctx.user?.fullName || 'bạn'}** (${ROLE_LABELS.AGENT}):`,
+          `- **Tổng phiếu được giao**: ${ctx.kpis.total} | **Đang xử lý**: ${ctx.kpis.inProgress} | **Chờ người dùng**: ${ctx.kpis.waitingUser} | **Quá hạn SLA**: ${ctx.kpis.breached}`,
+          ...(assignedOpenList.length > 0
+            ? ['Các phiếu đang phụ trách:', ...assignedOpenList]
+            : ['Hiện không có phiếu đang mở nào chờ bạn xử lý.']),
+          `Xem chi tiết tại [Phiếu được giao](/tickets).`,
+        ].join('\n')
+      );
     }
     const urgentList = ctx.allScopedTickets
       .filter((t) => !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status))
@@ -1085,44 +1243,57 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
           }`
       );
 
-    return [
-      `Thống kê phiếu hỗ trợ hiện tại (Phạm vi **${ROLE_LABELS[ctx.role] || ctx.role}**):`,
-      `- **Tổng số phiếu**: ${ctx.kpis.total} | **Mới chờ phân công (NEW)**: ${ctx.kpis.unassignedNew}`,
-      `- **Đang xử lý**: ${ctx.kpis.inProgress} | **Chờ người dùng**: ${ctx.kpis.waitingUser} | **Quá hạn SLA**: ${ctx.kpis.breached}`,
-      `- **Đang gán trực tiếp cho bạn**: ${ctx.kpis.myAssignedActive}`,
-      ...(urgentList.length > 0 ? ['Các phiếu đang mở:', ...urgentList] : []),
-      `Quản lý chi tiết tại [Danh sách phiếu hệ thống](/tickets).`,
-    ].join('\n');
+    return finish(
+      [
+        `Thống kê phiếu hỗ trợ hiện tại (Phạm vi **${ROLE_LABELS[ctx.role] || ctx.role}**):`,
+        `- **Tổng số phiếu**: ${ctx.kpis.total} | **Mới chờ phân công (NEW)**: ${ctx.kpis.unassignedNew}`,
+        `- **Đang xử lý**: ${ctx.kpis.inProgress} | **Chờ người dùng**: ${ctx.kpis.waitingUser} | **Quá hạn SLA**: ${ctx.kpis.breached}`,
+        `- **Đang gán trực tiếp cho bạn**: ${ctx.kpis.myAssignedActive}`,
+        ...(urgentList.length > 0 ? ['Các phiếu đang mở:', ...urgentList] : []),
+        `Quản lý chi tiết tại [Danh sách phiếu hệ thống](/tickets).`,
+      ].join('\n')
+    );
   }
 
   // 4. Role & Permission Architecture Query
   if (intent.type === 'ROLE_RBAC') {
-    return [
-      'Hệ thống HelpDesk phân quyền theo **4 vai trò độc lập (RBAC)**:',
-      '- **1. Quản trị viên Hệ thống (ADMIN)**: Toàn quyền cấu hình Người dùng, Phòng ban, Danh mục sự cố, Chính sách SLA, xem Báo cáo SLA và điều phối/xử lý mọi Ticket.',
-      '- **2. Quản lý / Trưởng bộ phận (MANAGER)**: Điều phối, phân công hoặc thu hồi Ticket; điều chỉnh mức ưu tiên SLA; giám sát leo thang P1; xem Báo cáo hiệu suất (/reports); phê duyệt tài khoản tự đăng ký và tạo tài khoản Nhân viên / Kỹ thuật viên (/admin/users).',
-      '- **3. Kỹ thuật viên / Nhân viên phụ trách (AGENT)**: Chỉ xem, trao đổi và xử lý các phiếu được Quản lý hoặc Admin phân công cho mình; tạm dừng SLA khi chờ phản hồi người dùng; ghi nhận nguyên nhân & giải pháp; quản lý bài viết Cơ sở tri thức (/knowledge-base).',
-      '- **4. Cán bộ / Nhân viên (CUSTOMER)**: Sử dụng Cổng tự phục vụ (/portal), tra cứu FAQ, chỉ xem được phiếu do chính mình tạo, phản hồi/đính kèm tệp, hủy phiếu khi chưa tiếp nhận, mở lại phiếu và đánh giá CSAT khi đóng phiếu.',
-    ].join('\n');
+    return finish(
+      [
+        'Hệ thống HelpDesk phân quyền theo **4 vai trò độc lập (RBAC)**:',
+        '- **1. Quản trị viên Hệ thống (ADMIN)**: Toàn quyền cấu hình Người dùng, Phòng ban, Danh mục sự cố, Chính sách SLA, Quản lý Chatbot AI (/admin/chatbot), xem Báo cáo SLA và điều phối/xử lý mọi Ticket.',
+        '- **2. Quản lý / Trưởng bộ phận (MANAGER)**: Điều phối, phân công hoặc thu hồi Ticket; điều chỉnh mức ưu tiên SLA; giám sát leo thang P1; xem Báo cáo hiệu suất (/reports); phê duyệt tài khoản tự đăng ký và tạo tài khoản Nhân viên / Kỹ thuật viên (/admin/users).',
+        '- **3. Kỹ thuật viên / Nhân viên phụ trách (AGENT)**: Chỉ xem, trao đổi và xử lý các phiếu được Quản lý hoặc Admin phân công cho mình; tạm dừng SLA khi chờ phản hồi người dùng; ghi nhận nguyên nhân & giải pháp; quản lý bài viết Cơ sở tri thức (/knowledge-base).',
+        '- **4. Cán bộ / Nhân viên (CUSTOMER)**: Sử dụng Cổng tự phục vụ (/portal), tra cứu FAQ, chỉ xem được phiếu do chính mình tạo, phản hồi/đính kèm tệp, hủy phiếu khi chưa tiếp nhận, mở lại phiếu và đánh giá CSAT khi đóng phiếu.',
+      ].join('\n')
+    );
   }
 
   // 5. SLA Commitment Query
   if (intent.type === 'SLA_POLICY') {
+    if (!cfg.allowReadSlaCatalog) {
+      return finish(
+        `Quyền đọc cấu hình Danh mục & Chính sách SLA của **${
+          cfg.botName || 'Chatbot AI'
+        }** hiện đang được Quản trị viên **tạm tắt**.`
+      );
+    }
     const policyBullets = ctx.slaPolicies.map(
       (s) =>
         `- **${s.name} (${s.priority})**: Phản hồi đầu tiên tối đa **${formatDurationMinutes(
           s.firstResponseMinutes
         )}** — Giải quyết tối đa **${formatDurationMinutes(s.resolutionMinutes)}**.`
     );
-    return [
-      'Chính sách Cam kết Chất lượng Dịch vụ (**SLA**) hiện hành:',
-      ...policyBullets,
-      '- Khi phiếu ở trạng thái **Chờ phản hồi người dùng (WAITING_USER)**, đồng hồ SLA tạm dừng và tự chạy lại khi người dùng gửi phản hồi.',
-    ].join('\n');
+    return finish(
+      [
+        'Chính sách Cam kết Chất lượng Dịch vụ (**SLA**) hiện hành:',
+        ...policyBullets,
+        '- Khi phiếu ở trạng thái **Chờ phản hồi người dùng (WAITING_USER)**, đồng hồ SLA tạm dừng và tự chạy lại khi người dùng gửi phản hồi.',
+      ].join('\n')
+    );
   }
 
-  // 6. Knowledge Base Technical RAG Match (only when strongly matched)
-  const bestArticle = ctx.topArticles[0];
+  // 6. Knowledge Base Technical RAG Match (only when KB reading is ON and strongly matched)
+  const bestArticle = cfg.allowReadKnowledgeBase ? ctx.topArticles[0] : null;
   if (bestArticle && ctx.kbMatchLevel === 'STRONG') {
     const cleanSteps = String(bestArticle.content || '')
       .replace(/^###\s+/gm, '**')
@@ -1131,18 +1302,23 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
       .slice(0, 14)
       .join('\n');
 
-    return [
-      `Hướng dẫn từ Cơ sở tri thức — **${bestArticle.title}**:`,
-      cleanSteps,
-      `Chi tiết bài viết: [Mở tài liệu hướng dẫn chi tiết](${kbBaseRoute}?article=${bestArticle.id})`,
-    ].join('\n\n');
+    return finish(
+      [
+        `Hướng dẫn từ Cơ sở tri thức — **${bestArticle.title}**:`,
+        cleanSteps,
+        `Chi tiết bài viết: [Mở tài liệu hướng dẫn chi tiết](${kbBaseRoute}?article=${bestArticle.id})`,
+      ].join('\n\n')
+    );
   }
 
   // 7. Non-KB Problem Verification & External Technical Search Synthesis Fallback
   const clarity = ctx.problemClarity || evaluateProblemClarity(ctx.effectiveQuery || userMessage);
-  const extRefs = Array.isArray(ctx.externalReferences) ? ctx.externalReferences : [];
+  const extRefs =
+    cfg.allowExternalSearch && Array.isArray(ctx.externalReferences)
+      ? ctx.externalReferences
+      : [];
 
-  if (clarity.needsVerificationFirst) {
+  if (cfg.requireProblemVerification && clarity.needsVerificationFirst) {
     const refNote =
       extRefs.length > 0
         ? [
@@ -1150,30 +1326,36 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
             ...extRefs.slice(0, 2).map((r) => `- **${r.title}** (${r.source}): ${r.snippet}`),
           ]
         : [];
-    return [
-      'Vấn đề bạn nêu hiện **chưa có bài viết dựng sẵn trong Cơ sở tri thức nội bộ**. Để chẩn đoán suy luận chính xác nguyên nhân gốc và tránh hướng dẫn sai thao tác, bạn vui lòng **xác minh rõ thêm các thông tin sau**:',
-      ...clarity.missingAspects.map((item) => `- Cần làm rõ **${item}**.`),
-      ...refNote,
-      `Sau khi bạn phản hồi chi tiết triệu chứng hoặc mã lỗi, tôi sẽ phân tích từng bước xử lý cụ thể; hoặc bạn có thể gửi trực tiếp cho bộ phận kỹ thuật tại [Tạo phiếu yêu cầu hỗ trợ](${createTicketRoute}).`,
-    ].join('\n');
+    return finish(
+      [
+        cfg.allowReadKnowledgeBase
+          ? 'Vấn đề bạn nêu hiện **chưa có bài viết dựng sẵn trong Cơ sở tri thức nội bộ**. Để chẩn đoán suy luận chính xác nguyên nhân gốc và tránh hướng dẫn sai thao tác, bạn vui lòng **xác minh rõ thêm các thông tin sau**:'
+          : 'Để chẩn đoán suy luận chính xác nguyên nhân gốc và tránh hướng dẫn sai thao tác, bạn vui lòng **xác minh rõ thêm các thông tin sau**:',
+        ...clarity.missingAspects.map((item) => `- Cần làm rõ **${item}**.`),
+        ...refNote,
+        `Sau khi bạn phản hồi chi tiết triệu chứng hoặc mã lỗi, tôi sẽ phân tích từng bước xử lý cụ thể; hoặc bạn có thể gửi trực tiếp cho bộ phận kỹ thuật tại [Tạo phiếu yêu cầu hỗ trợ](${createTicketRoute}).`,
+      ].join('\n')
+    );
   }
 
   if (extRefs.length > 0) {
-    return [
-      'Vấn đề này hiện **chưa nằm sẵn trong Cơ sở tri thức nội bộ**; dưới đây là tổng hợp tra cứu kỹ thuật và hướng xác minh xử lý:',
-      '- **1. Xác minh vấn đề trước khi thao tác**: Vui lòng đối chiếu đúng tên phần mềm/phiên bản hệ điều hành, ghi lại nguyên văn mã lỗi hiển thị và kiểm tra xem sự cố xảy ra trên một máy hay toàn bộ mạng phòng ban.',
-      '- **2. Kết quả tra cứu tài liệu kỹ thuật chuyên môn**:',
-      ...extRefs.slice(0, 3).map((r) => `- **${r.title}** (*${r.source}*): ${r.snippet}`),
-      `- **3. Khuyến nghị**: Bạn hãy phản hồi lại kết quả kiểm tra dấu hiệu trên để tiếp tục khoanh vùng chi tiết, hoặc đính kèm ảnh chụp màn hình lỗi tại [Tạo phiếu yêu cầu hỗ trợ](${createTicketRoute}) nếu thao tác yêu cầu quyền Quản trị viên (Administrator).`,
-    ].join('\n');
+    return finish(
+      [
+        'Dưới đây là tổng hợp tra cứu tài liệu kỹ thuật chuyên môn và hướng xử lý:',
+        '- **1. Kiểm chứng trước khi thao tác**: Đối chiếu đúng tên phần mềm/phiên bản hệ điều hành, mã lỗi hiển thị và phạm vi ảnh hưởng.',
+        '- **2. Kết quả tra cứu tài liệu kỹ thuật**:',
+        ...extRefs.slice(0, 3).map((r) => `- **${r.title}** (*${r.source}*): ${r.snippet}`),
+        `- **3. Khuyến nghị**: Nếu thao tác yêu cầu quyền Quản trị viên (Administrator) hoặc chưa khắc phục được, vui lòng gửi yêu cầu tại [Tạo phiếu yêu cầu hỗ trợ](${createTicketRoute}).`,
+      ].join('\n')
+    );
   }
 
-  return [
-    'Sự cố này hiện **chưa có sẵn trong Cơ sở tri thức nội bộ**. Để tôi suy luận và hướng dẫn chính xác, vui lòng **xác minh rõ**:',
-    '- **1. Môi trường & Phần mềm**: Tên ứng dụng/thiết bị và hệ điều hành bạn đang sử dụng.',
-    '- **2. Triệu chứng / Mã lỗi chính xác**: Nguyên văn thông báo lỗi trên màn hình và thao tác ngay trước khi phát sinh lỗi.',
-    `- Nếu cần kỹ thuật viên kiểm tra trực tiếp trên máy, bạn có thể gửi yêu cầu tại [Tạo phiếu yêu cầu hỗ trợ](${createTicketRoute}).`,
-  ].join('\n');
+  return finish(
+    [
+      'Vui lòng cung cấp rõ tên phần mềm/thiết bị, hệ điều hành và nguyên văn thông báo lỗi trên màn hình để hệ thống hướng dẫn khắc phục chính xác.',
+      `- Nếu cần kỹ thuật viên kiểm tra trực tiếp trên máy, bạn có thể gửi yêu cầu tại [Tạo phiếu yêu cầu hỗ trợ](${createTicketRoute}).`,
+    ].join('\n')
+  );
 }
 
 async function streamGeminiResponse({ modelCfg, payload, timeoutMs, onStreamChunk }) {
@@ -1260,6 +1442,23 @@ export async function sendChatMessage(history = [], userMessage = '', options = 
   const { onStreamChunk } = options || {};
   const intent = classifyQueryIntent(userMessage);
   const ctx = await gatherGroundedContext(userMessage, intent, history);
+  const cfg = ctx.config || DEFAULT_CHATBOT_CONFIG;
+
+  // Enforce Master Switch & Per-Role Access Switch immediately
+  if (!cfg.enabled || !isRoleAllowedForChatbot(cfg, ctx.role)) {
+    return buildGroundedLocalAnswer(userMessage, ctx);
+  }
+
+  // Enforce Data Source Toggle Refusals deterministically (zero hallucination when toggled OFF)
+  if (
+    (intent.type === 'SPECIFIC_TICKET' || intent.type === 'TICKET_SUMMARY') &&
+    !cfg.allowReadDatabase
+  ) {
+    return buildGroundedLocalAnswer(userMessage, ctx);
+  }
+  if (intent.type === 'SLA_POLICY' && !cfg.allowReadSlaCatalog) {
+    return buildGroundedLocalAnswer(userMessage, ctx);
+  }
 
   // Hard deterministic guardrails where zero hallucination or cross-role leakage is allowed:
   // 1) Direct DB mutation requests -> always enforce read-only refusal deterministically & instantly
@@ -1280,7 +1479,16 @@ export async function sendChatMessage(history = [], userMessage = '', options = 
     return buildGroundedLocalAnswer(userMessage, ctx);
   }
 
+  // Local RAG Only mode configured by Admin (no external AI API calls)
+  if (cfg.preferredModel === 'LOCAL_RAG_ONLY') {
+    return buildGroundedLocalAnswer(userMessage, ctx);
+  }
+
   const systemPrompt = buildDynamicSystemPrompt(ctx);
+  const configuredTemp = Number.isFinite(Number(cfg.temperature)) ? Number(cfg.temperature) : 0.2;
+  const configuredMaxTokens = Number.isFinite(Number(cfg.maxOutputTokens))
+    ? Number(cfg.maxOutputTokens)
+    : 1200;
 
   // Option A: Custom OpenAI-compatible AI Agent endpoint
   if (CUSTOM_AI_BASE_URL) {
@@ -1303,15 +1511,15 @@ export async function sendChatMessage(history = [], userMessage = '', options = 
         body: JSON.stringify({
           model: CUSTOM_AI_MODEL,
           messages,
-          temperature: 0.2,
-          max_tokens: 650,
+          temperature: configuredTemp,
+          max_tokens: configuredMaxTokens,
         }),
       });
       if (res.ok) {
         const data = await res.json();
         const text = data?.choices?.[0]?.message?.content;
         if (text && text.trim()) {
-          return text.trim();
+          return stripInternalLinksIfDisabled(text.trim(), cfg.allowMarkdownLinks);
         }
       }
     } catch (err) {
@@ -1319,12 +1527,14 @@ export async function sendChatMessage(history = [], userMessage = '', options = 
     }
   }
 
-  // Option B: Google Gemini API (Fast mode for KB/ticket queries; Deep Reasoning mode with thinkingBudget for non-KB problems)
+  // Option B: Google Gemini API (honoring Admin's preferredModel, allowDeepReasoning, temperature & maxOutputTokens)
   if (GEMINI_API_KEY) {
     try {
       const contents = [];
       const requiresDeepReasoning =
-        intent.type === 'TECHNICAL_OR_GENERAL' && ctx.kbMatchLevel !== 'STRONG';
+        Boolean(cfg.allowDeepReasoning) &&
+        intent.type === 'TECHNICAL_OR_GENERAL' &&
+        ctx.kbMatchLevel !== 'STRONG';
 
       // Keep last 6 turns so multi-turn problem verification follow-ups preserve full diagnostic context
       const recentHistory = (Array.isArray(history) ? history : [])
@@ -1357,12 +1567,23 @@ export async function sendChatMessage(history = [], userMessage = '', options = 
 
       const maxOutputTokens =
         intent.type === 'CASUAL_GREETING'
-          ? 180
+          ? Math.min(256, configuredMaxTokens)
           : requiresDeepReasoning
-          ? 2048
-          : 900;
+          ? Math.max(configuredMaxTokens, 1600)
+          : configuredMaxTokens;
 
-      for (const modelCfg of GEMINI_MODELS) {
+      const orderedModels = [
+        ...GEMINI_MODELS.filter((m) => m.id === cfg.preferredModel),
+        ...GEMINI_MODELS.filter((m) => m.id !== cfg.preferredModel),
+      ];
+
+      const safeChunkCallback =
+        typeof onStreamChunk === 'function'
+          ? (chunkText) =>
+              onStreamChunk(stripInternalLinksIfDisabled(chunkText, cfg.allowMarkdownLinks))
+          : undefined;
+
+      for (const modelCfg of orderedModels) {
         try {
           const thinkingBudget = requiresDeepReasoning ? 1024 : 0;
           const payload = {
@@ -1371,7 +1592,7 @@ export async function sendChatMessage(history = [], userMessage = '', options = 
             },
             contents,
             generationConfig: {
-              temperature: requiresDeepReasoning ? 0.25 : 0.2,
+              temperature: configuredTemp,
               topP: 0.85,
               maxOutputTokens,
               ...(modelCfg.supportsThinking ? { thinkingConfig: { thinkingBudget } } : {}),
@@ -1382,10 +1603,10 @@ export async function sendChatMessage(history = [], userMessage = '', options = 
             modelCfg,
             payload,
             timeoutMs: requiresDeepReasoning ? modelCfg.deepTimeoutMs : modelCfg.fastTimeoutMs,
-            onStreamChunk,
+            onStreamChunk: safeChunkCallback,
           });
           if (reply) {
-            return reply;
+            return stripInternalLinksIfDisabled(reply, cfg.allowMarkdownLinks);
           }
         } catch {
           // Continue to next model or deterministic DB/KB fallback

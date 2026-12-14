@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   X,
@@ -15,17 +15,27 @@ import {
   ChevronUp,
   EyeOff,
   Eye,
+  Settings,
+  AlertTriangle,
 } from 'lucide-react';
 import { sendChatMessage, prefetchChatbotContext } from '../../services/geminiService';
+import { chatbotApi } from '../../api/chatbotApi';
 import { useAuthStore } from '../../store/authStore';
 import { useKnowledgeStore } from '../../store/knowledgeStore';
 import { useTicketStore } from '../../store/ticketStore';
+import {
+  useChatbotConfigStore,
+  DEFAULT_CHATBOT_CONFIG,
+  isRoleAllowedForChatbot,
+} from '../../store/chatbotConfigStore';
 import { isBackendSession } from '../../api/axiosClient';
 
 const SUGGESTIONS_STORAGE_KEY = 'helpdesk_chatbot_suggestions_mode';
 
 export default function ChatbotWidget() {
   const { user } = useAuthStore();
+  const config = useChatbotConfigStore((s) => s.config) || DEFAULT_CHATBOT_CONFIG;
+  const fetchConfig = useChatbotConfigStore((s) => s.fetchConfig);
   const syncKnowledgeFromBackend = useKnowledgeStore((s) => s.syncFromBackend);
   const fetchTickets = useTicketStore((s) => s.fetchTickets);
   const navigate = useNavigate();
@@ -34,6 +44,10 @@ export default function ChatbotWidget() {
   const [isMinimized, setIsMinimized] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [userOverrodeSuggestions, setUserOverrodeSuggestions] = useState(false);
+
+  const sessionIdRef = useRef(null);
+  const messagesEndRef = useRef(null);
 
   // 'expanded' | 'collapsed' | 'hidden'
   const [suggestionsMode, setSuggestionsMode] = useState(() => {
@@ -45,10 +59,21 @@ export default function ChatbotWidget() {
     } catch {
       // Ignore storage error
     }
-    return 'collapsed';
+    return config.defaultSuggestionsMode || 'collapsed';
   });
 
+  useEffect(() => {
+    fetchConfig();
+  }, [fetchConfig, user?.username]);
+
+  useEffect(() => {
+    if (!userOverrodeSuggestions && config.defaultSuggestionsMode) {
+      setSuggestionsMode(config.defaultSuggestionsMode);
+    }
+  }, [config.defaultSuggestionsMode, userOverrodeSuggestions]);
+
   const updateSuggestionsMode = (nextMode) => {
+    setUserOverrodeSuggestions(true);
     setSuggestionsMode(nextMode);
     try {
       localStorage.setItem(SUGGESTIONS_STORAGE_KEY, nextMode);
@@ -58,45 +83,81 @@ export default function ChatbotWidget() {
   };
 
   const isStaff = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'AGENT';
+  const isAdmin = user?.role === 'ADMIN';
+  const roleAllowed = isRoleAllowedForChatbot(config, user?.role);
+  const botOperational = Boolean(config.enabled) && roleAllowed;
 
-  const buildGreeting = (currentUser) =>
-    `Xin chào **${currentUser?.fullName || 'bạn'}**. Tôi là **Trợ Lý Kỹ Thuật HelpDesk**.\nBạn hãy nhập câu hỏi cần hỗ trợ (tra cứu mã phiếu, hướng dẫn xử lý sự cố kỹ thuật hoặc quy định hệ thống).`;
+  const buildGreeting = useCallback(
+    (currentUser, activeCfg = config) => {
+      const rawTemplate =
+        (activeCfg?.welcomeMessage || '').trim() || DEFAULT_CHATBOT_CONFIG.welcomeMessage;
+      const resolvedBotName = activeCfg?.botName || DEFAULT_CHATBOT_CONFIG.botName;
+      const resolvedFullName = currentUser?.fullName || 'bạn';
+      return rawTemplate
+        .replace(/\{fullName\}/g, resolvedFullName)
+        .replace(/\{botName\}/g, resolvedBotName)
+        .replace(/\\n/g, '\n');
+    },
+    [config]
+  );
 
   const [messages, setMessages] = useState(() => [
     {
       id: 1,
       sender: 'bot',
       isGreeting: true,
-      text: buildGreeting(user),
+      text: buildGreeting(user, config),
       time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
 
-  const messagesEndRef = useRef(null);
-
   // Sync & prefetch live PostgreSQL Knowledge Base & Tickets in background when chat opens
   useEffect(() => {
     if (isOpen && !isMinimized) {
-      prefetchChatbotContext();
-      if (isBackendSession()) {
-        syncKnowledgeFromBackend();
-        fetchTickets();
+      fetchConfig();
+      if (botOperational) {
+        prefetchChatbotContext();
+        if (isBackendSession()) {
+          if (config.allowReadKnowledgeBase) {
+            syncKnowledgeFromBackend();
+          }
+          if (config.allowReadDatabase) {
+            fetchTickets();
+          }
+        }
       }
     }
-  }, [isOpen, isMinimized, syncKnowledgeFromBackend, fetchTickets]);
+  }, [
+    isOpen,
+    isMinimized,
+    botOperational,
+    config.allowReadKnowledgeBase,
+    config.allowReadDatabase,
+    fetchConfig,
+    syncKnowledgeFromBackend,
+    fetchTickets,
+  ]);
 
   // Refresh greeting when logged-in user switches account/role
   useEffect(() => {
+    sessionIdRef.current = null;
     setMessages([
       {
         id: Date.now(),
         sender: 'bot',
         isGreeting: true,
-        text: buildGreeting(user),
+        text: buildGreeting(user, config),
         time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
       },
     ]);
   }, [user?.username, user?.role]);
+
+  // Live-update greeting message when Admin edits botName or welcomeMessage
+  useEffect(() => {
+    setMessages((prev) =>
+      prev.map((m) => (m.isGreeting ? { ...m, text: buildGreeting(user, config) } : m))
+    );
+  }, [config.botName, config.welcomeMessage, user, buildGreeting]);
 
   useEffect(() => {
     if (isOpen && !isMinimized) {
@@ -104,25 +165,47 @@ export default function ChatbotWidget() {
     }
   }, [messages, isOpen, isMinimized, isLoading]);
 
-  const suggestions = isStaff
-    ? [
-        user?.role === 'AGENT'
-          ? 'Danh sách phiếu được giao cho tôi'
-          : 'Thống kê phiếu đang mở & quá hạn SLA',
-        'Hướng dẫn cấu hình VPN FortiClient',
-        'Xử lý máy in văn phòng báo Offline',
-        'Phân quyền 4 vai trò trong hệ thống',
-        'Quy định cam kết thời gian SLA',
-      ]
-    : [
-        'Trạng thái ticket của tôi',
-        'Hướng dẫn kết nối VPN FortiClient',
-        'Máy in văn phòng báo Offline',
-        'Mở khóa tài khoản do sai mật khẩu',
-        'Quy định cam kết thời gian SLA',
-      ];
+  // Build quick suggestions dynamically reflecting active data permissions
+  const suggestions = (() => {
+    const items = [];
+    if (config.allowReadDatabase) {
+      if (isStaff) {
+        items.push(
+          user?.role === 'AGENT'
+            ? 'Danh sách phiếu được giao cho tôi'
+            : 'Thống kê phiếu đang mở & quá hạn SLA'
+        );
+      } else {
+        items.push('Trạng thái ticket của tôi');
+      }
+    }
+    if (config.allowReadKnowledgeBase) {
+      items.push(
+        isStaff ? 'Hướng dẫn cấu hình VPN FortiClient' : 'Hướng dẫn kết nối VPN FortiClient',
+        isStaff ? 'Xử lý máy in văn phòng báo Offline' : 'Máy in văn phòng báo Offline'
+      );
+      if (!isStaff) {
+        items.push('Mở khóa tài khoản do sai mật khẩu');
+      }
+    }
+    items.push('Phân quyền 4 vai trò trong hệ thống');
+    if (config.allowReadSlaCatalog) {
+      items.push('Quy định cam kết thời gian SLA');
+    }
+    return items;
+  })();
+
+  // Hide entire widget when disabled (or role disabled) and hiddenWhenDisabled is ON
+  if (!botOperational && config.hiddenWhenDisabled) {
+    return null;
+  }
+
+  const inactiveNoticeText = !config.enabled
+    ? config.maintenanceMessage || DEFAULT_CHATBOT_CONFIG.maintenanceMessage
+    : `Vai trò hiện tại của tài khoản (${user?.role || 'CUSTOMER'}) đang được Quản trị viên tạm tắt quyền sử dụng Trợ lý ảo AI. Bạn vui lòng tạo phiếu yêu cầu hỗ trợ để kỹ thuật viên tiếp nhận trực tiếp.`;
 
   const handleSend = async (textToSend) => {
+    if (!botOperational) return;
     const query = (textToSend || inputMessage).trim();
     if (!query || isLoading) return;
 
@@ -195,6 +278,23 @@ export default function ChatbotWidget() {
           },
         ]);
       }
+
+      // Persist conversation turn to PostgreSQL when saveChatHistory is enabled
+      if (config.saveChatHistory && isBackendSession() && botReply) {
+        chatbotApi
+          .logChatTurn({
+            sessionId: sessionIdRef.current,
+            userMessage: query,
+            botReply,
+          })
+          .then((res) => {
+            const data = res?.data || res;
+            if (data?.logged && data?.sessionId) {
+              sessionIdRef.current = data.sessionId;
+            }
+          })
+          .catch(() => {});
+      }
     } catch {
       setMessages((prev) => [
         ...prev.filter((m) => m.id !== streamingBotId),
@@ -211,12 +311,13 @@ export default function ChatbotWidget() {
   };
 
   const handleClearChat = () => {
+    sessionIdRef.current = null;
     setMessages([
       {
         id: Date.now(),
         sender: 'bot',
         isGreeting: true,
-        text: buildGreeting(user),
+        text: buildGreeting(user, config),
         time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
       },
     ]);
@@ -265,6 +366,7 @@ export default function ChatbotWidget() {
     working = working.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, rawUrl) => {
       const trimmedUrl = rawUrl.trim();
       if (
+        !config.allowMarkdownLinks ||
         !trimmedUrl.startsWith('/') ||
         trimmedUrl.startsWith('//') ||
         /&(?:quot|#39|lt|gt);/i.test(trimmedUrl)
@@ -395,6 +497,8 @@ export default function ChatbotWidget() {
   };
 
   const hasStreamingMessage = messages.some((m) => m.isStreaming);
+  const canShowQuickPromptsBar =
+    botOperational && Boolean(config.showQuickSuggestions) && suggestions.length > 0;
 
   return (
     <div className="fixed bottom-20 sm:bottom-6 right-3 sm:right-6 z-50 font-sans">
@@ -412,15 +516,19 @@ export default function ChatbotWidget() {
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-800 flex items-center justify-center text-primary-400">
               <Headphones className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </div>
-            <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 rounded-full border-2 border-slate-900"></span>
+            <span
+              className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-slate-900 ${
+                botOperational ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+            />
           </div>
 
           <div className="text-left hidden xs:block sm:block">
-            <span className="block text-xs font-semibold leading-tight text-white">
-              Trợ Lý AI HelpDesk
+            <span className="block text-xs font-semibold leading-tight text-white max-w-[160px] truncate">
+              {config.botName || 'Trợ Lý AI HelpDesk'}
             </span>
             <span className="block text-[10px] text-slate-400 leading-none mt-0.5">
-              Hỗ trợ trực tuyến
+              {botOperational ? 'Hỗ trợ trực tuyến' : 'Đang tạm ngưng'}
             </span>
           </div>
         </button>
@@ -437,23 +545,43 @@ export default function ChatbotWidget() {
         >
           {/* Header */}
           <div className="bg-slate-900 text-white p-3.5 flex items-center justify-between border-b border-slate-800 flex-shrink-0">
-            <div className="flex items-center space-x-2.5">
-              <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-primary-400 relative">
+            <div className="flex items-center space-x-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-primary-400 relative flex-shrink-0">
                 <LifeBuoy className="w-4 h-4" />
-                <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 bg-emerald-500 border border-slate-900 rounded-full"></span>
+                <span
+                  className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 border border-slate-900 rounded-full ${
+                    botOperational ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                />
               </div>
-              <div>
-                <h3 className="font-semibold text-xs text-white tracking-tight">
-                  Trợ Lý Kỹ Thuật AI HelpDesk
+              <div className="min-w-0">
+                <h3 className="font-semibold text-xs text-white tracking-tight truncate">
+                  {config.botName || DEFAULT_CHATBOT_CONFIG.botName}
                 </h3>
-                <p className="text-[10px] text-slate-400">
-                  Tra cứu tri thức, xác minh & suy luận kỹ thuật theo phân quyền
+                <p className="text-[10px] text-slate-400 truncate">
+                  {botOperational
+                    ? config.botSubtitle || DEFAULT_CHATBOT_CONFIG.botSubtitle
+                    : 'Trạng thái: Đang tạm ngưng theo cấu hình quản trị'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center space-x-1 text-slate-400">
-              {!isMinimized && (
+            <div className="flex items-center space-x-1 text-slate-400 flex-shrink-0">
+              {isAdmin && !isMinimized && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpen(false);
+                    navigate('/admin/chatbot');
+                  }}
+                  className="p-1 hover:text-white hover:bg-slate-800 rounded transition-colors cursor-pointer"
+                  title="Quản lý cấu hình Chatbot AI"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {!isMinimized && botOperational && (
                 <button
                   type="button"
                   onClick={handleClearChat}
@@ -486,71 +614,100 @@ export default function ChatbotWidget() {
 
           {!isMinimized && (
             <>
-              {/* Message history */}
+              {/* Message history or Maintenance Notice */}
               <div
                 onClick={handleMessageClick}
                 className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/60"
               >
-                {messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex items-start space-x-2.5 ${
-                      msg.sender === 'user' ? 'flex-row-reverse space-x-reverse' : ''
-                    }`}
-                  >
-                    <div
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 text-xs ${
-                        msg.sender === 'user'
-                          ? 'bg-primary-600 text-white'
-                          : 'bg-slate-800 text-slate-200'
-                      }`}
-                    >
-                      {msg.sender === 'user' ? (
-                        <User className="w-3.5 h-3.5" />
-                      ) : (
-                        <Headphones className="w-3.5 h-3.5" />
-                      )}
+                {!botOperational ? (
+                  <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2.5">
+                    <div className="flex items-center space-x-2 font-bold text-xs text-amber-800">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                      <span>Trợ lý ảo AI đang tạm ngưng hoạt động</span>
                     </div>
-
-                    <div
-                      data-testid={msg.sender === 'bot' ? 'chatbot-bot-bubble' : 'chatbot-user-bubble'}
-                      className={`max-w-[84%] rounded-xl px-3.5 py-2.5 text-xs shadow-2xs ${
-                        msg.sender === 'user'
-                          ? 'bg-primary-600 text-white rounded-tr-none'
-                          : 'bg-white border border-slate-200 text-slate-800 rounded-tl-none'
-                      }`}
-                    >
-                      {renderFormattedText(msg.text, msg.sender === 'user')}
-                      <span
-                        className={`block text-[10px] mt-1 text-right ${
-                          msg.sender === 'user' ? 'text-primary-200' : 'text-slate-400'
+                    <p className="text-xs leading-relaxed text-amber-800 whitespace-pre-line">
+                      {inactiveNoticeText}
+                    </p>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsOpen(false);
+                          navigate('/admin/chatbot');
+                        }}
+                        className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <Settings className="w-3.5 h-3.5" />
+                        <span>Mở trang Quản lý Chatbot AI để bật lại</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {messages.map((msg) => (
+                      <div
+                        key={msg.id}
+                        className={`flex items-start space-x-2.5 ${
+                          msg.sender === 'user' ? 'flex-row-reverse space-x-reverse' : ''
                         }`}
                       >
-                        {msg.isStreaming ? 'Đang trả lời...' : msg.time}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                        <div
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 text-xs ${
+                            msg.sender === 'user'
+                              ? 'bg-primary-600 text-white'
+                              : 'bg-slate-800 text-slate-200'
+                          }`}
+                        >
+                          {msg.sender === 'user' ? (
+                            <User className="w-3.5 h-3.5" />
+                          ) : (
+                            <Headphones className="w-3.5 h-3.5" />
+                          )}
+                        </div>
 
-                {isLoading && !hasStreamingMessage && (
-                  <div className="flex items-start space-x-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-slate-800 text-slate-200 flex items-center justify-center flex-shrink-0">
-                      <Headphones className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-xl rounded-tl-none px-3.5 py-2.5 shadow-2xs">
-                      <div className="flex items-center space-x-1.5 text-slate-500 text-[11px]">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-primary-600" />
-                        <span>Đang phân tích & tra cứu...</span>
+                        <div
+                          data-testid={
+                            msg.sender === 'bot' ? 'chatbot-bot-bubble' : 'chatbot-user-bubble'
+                          }
+                          className={`max-w-[84%] rounded-xl px-3.5 py-2.5 text-xs shadow-2xs ${
+                            msg.sender === 'user'
+                              ? 'bg-primary-600 text-white rounded-tr-none'
+                              : 'bg-white border border-slate-200 text-slate-800 rounded-tl-none'
+                          }`}
+                        >
+                          {renderFormattedText(msg.text, msg.sender === 'user')}
+                          <span
+                            className={`block text-[10px] mt-1 text-right ${
+                              msg.sender === 'user' ? 'text-primary-200' : 'text-slate-400'
+                            }`}
+                          >
+                            {msg.isStreaming ? 'Đang trả lời...' : msg.time}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  </div>
+                    ))}
+
+                    {isLoading && !hasStreamingMessage && (
+                      <div className="flex items-start space-x-2.5">
+                        <div className="w-7 h-7 rounded-lg bg-slate-800 text-slate-200 flex items-center justify-center flex-shrink-0">
+                          <Headphones className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-xl rounded-tl-none px-3.5 py-2.5 shadow-2xs">
+                          <div className="flex items-center space-x-1.5 text-slate-500 text-[11px]">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-primary-600" />
+                            <span>Đang phân tích & tra cứu...</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
 
                 <div ref={messagesEndRef} />
               </div>
 
               {/* Collapsible & Hideable Quick Prompt Suggestions */}
-              {suggestionsMode !== 'hidden' && (
+              {canShowQuickPromptsBar && suggestionsMode !== 'hidden' && (
                 <div
                   data-testid="chatbot-quick-prompts"
                   className="px-3.5 py-1.5 bg-slate-100 border-t border-slate-200 flex-shrink-0"
@@ -612,33 +769,40 @@ export default function ChatbotWidget() {
               )}
 
               {/* Shortcut Banner to Create Ticket + Restore Suggestions if Hidden */}
-              <div className="px-3.5 py-2 bg-primary-50/80 border-t border-primary-100 flex items-center justify-between text-xs flex-shrink-0 gap-2">
-                <div className="flex items-center space-x-2 min-w-0">
-                  <span className="text-slate-600 truncate">
-                    Cần kỹ thuật viên hỗ trợ trực tiếp?
-                  </span>
-                  {suggestionsMode === 'hidden' && (
+              {(config.showCreateTicketShortcut ||
+                (canShowQuickPromptsBar && suggestionsMode === 'hidden')) && (
+                <div className="px-3.5 py-2 bg-primary-50/80 border-t border-primary-100 flex items-center justify-between text-xs flex-shrink-0 gap-2">
+                  <div className="flex items-center space-x-2 min-w-0">
+                    {config.showCreateTicketShortcut && (
+                      <span className="text-slate-600 truncate">
+                        Cần kỹ thuật viên hỗ trợ trực tiếp?
+                      </span>
+                    )}
+                    {canShowQuickPromptsBar && suggestionsMode === 'hidden' && (
+                      <button
+                        type="button"
+                        data-testid="restore-quick-prompts"
+                        onClick={() => updateSuggestionsMode('expanded')}
+                        className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 hover:text-primary-600 hover:border-primary-300 transition-colors flex-shrink-0 cursor-pointer"
+                        title="Hiện lại câu hỏi gợi ý nhanh"
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>Hiện gợi ý</span>
+                      </button>
+                    )}
+                  </div>
+                  {config.showCreateTicketShortcut && (
                     <button
                       type="button"
-                      data-testid="restore-quick-prompts"
-                      onClick={() => updateSuggestionsMode('expanded')}
-                      className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 hover:text-primary-600 hover:border-primary-300 transition-colors flex-shrink-0 cursor-pointer"
-                      title="Hiện lại câu hỏi gợi ý nhanh"
+                      onClick={handleCreateTicketRedirect}
+                      className="font-semibold text-primary-600 hover:text-primary-700 hover:underline inline-flex items-center space-x-1 text-xs flex-shrink-0 cursor-pointer"
                     >
-                      <Eye className="w-3 h-3" />
-                      <span>Hiện gợi ý</span>
+                      <PlusCircle className="w-3.5 h-3.5" />
+                      <span>Tạo Phiếu Yêu Cầu</span>
                     </button>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={handleCreateTicketRedirect}
-                  className="font-semibold text-primary-600 hover:text-primary-700 hover:underline inline-flex items-center space-x-1 text-xs flex-shrink-0 cursor-pointer"
-                >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  <span>Tạo Phiếu Yêu Cầu</span>
-                </button>
-              </div>
+              )}
 
               {/* Input Bar */}
               <div className="p-3 bg-white border-t border-slate-200 flex-shrink-0">
@@ -651,16 +815,22 @@ export default function ChatbotWidget() {
                 >
                   <input
                     type="text"
-                    placeholder="Hỏi mã phiếu (TIK-...), sự cố kỹ thuật, SLA..."
+                    placeholder={
+                      !botOperational
+                        ? 'Chatbot AI hiện đang tạm tắt...'
+                        : config.allowReadDatabase
+                        ? 'Hỏi mã phiếu (TIK-...), sự cố kỹ thuật, SLA...'
+                        : 'Nhập câu hỏi sự cố kỹ thuật cần tư vấn...'
+                    }
                     value={inputMessage}
                     onChange={(e) => setInputMessage(e.target.value)}
-                    disabled={isLoading}
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 disabled:bg-slate-50"
+                    disabled={isLoading || !botOperational}
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 disabled:bg-slate-100 disabled:text-slate-400"
                   />
 
                   <button
                     type="submit"
-                    disabled={!inputMessage.trim() || isLoading}
+                    disabled={!inputMessage.trim() || isLoading || !botOperational}
                     className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white transition-all shadow-sm flex-shrink-0 cursor-pointer"
                     title="Gửi"
                   >

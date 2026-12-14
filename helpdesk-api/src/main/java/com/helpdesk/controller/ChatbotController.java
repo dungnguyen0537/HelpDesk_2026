@@ -1,6 +1,10 @@
 package com.helpdesk.controller;
 
+import com.helpdesk.dto.chatbot.ChatbotAdminStatsDto;
+import com.helpdesk.dto.chatbot.ChatbotConfigDto;
 import com.helpdesk.dto.chatbot.ChatbotContextResponse;
+import com.helpdesk.dto.chatbot.ChatbotTurnLogRequest;
+import com.helpdesk.dto.chatbot.ChatbotTurnLogResponse;
 import com.helpdesk.dto.chatbot.KnowledgeArticleDto;
 import com.helpdesk.dto.chatbot.KnowledgeArticleUpsertRequest;
 import com.helpdesk.dto.common.ApiResponse;
@@ -29,7 +33,7 @@ import java.util.List;
 @RestController
 @RequestMapping({"/api/chatbot", "/chatbot"})
 @RequiredArgsConstructor
-@Tag(name = "Chatbot & Knowledge Base AI", description = "Truy xuất ngữ cảnh DB phân quyền RBAC và Cơ sở tri thức cho AI Agent")
+@Tag(name = "Chatbot & Knowledge Base AI", description = "Quản trị cấu hình Chatbot AI, truy xuất ngữ cảnh DB phân quyền RBAC và Cơ sở tri thức")
 public class ChatbotController {
 
     private final ChatbotContextService chatbotContextService;
@@ -41,6 +45,85 @@ public class ChatbotController {
             @AuthenticationPrincipal UserDetails userDetails) {
         ChatbotContextResponse response = chatbotContextService.getLiveContext(userDetails.getUsername(), query);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/config")
+    @Operation(summary = "Lấy cấu hình hoạt động và phân quyền hiện tại của Chatbot AI")
+    public ResponseEntity<ApiResponse<ChatbotConfigDto>> getChatbotConfig() {
+        return ResponseEntity.ok(ApiResponse.success(chatbotContextService.getChatbotConfig()));
+    }
+
+    @PutMapping("/config")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Cập nhật cấu hình quản trị Chatbot AI toàn hệ thống (Chỉ Admin)")
+    public ResponseEntity<ApiResponse<ChatbotConfigDto>> updateChatbotConfig(
+            @RequestBody ChatbotConfigDto request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        ChatbotConfigDto updated = chatbotContextService.updateChatbotConfig(request, userDetails.getUsername());
+        return ResponseEntity.ok(ApiResponse.success("Đã lưu cấu hình Trợ lý ảo Chatbot AI", updated));
+    }
+
+    @PostMapping("/config")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Cập nhật cấu hình quản trị Chatbot AI qua POST (tương thích CDN/WAF)")
+    public ResponseEntity<ApiResponse<ChatbotConfigDto>> updateChatbotConfigPost(
+            @RequestBody ChatbotConfigDto request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return updateChatbotConfig(request, userDetails);
+    }
+
+    @PostMapping("/config/reset")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Khôi phục cấu hình Chatbot AI về mặc định chuẩn (Chỉ Admin)")
+    public ResponseEntity<ApiResponse<ChatbotConfigDto>> resetChatbotConfig(
+            @AuthenticationPrincipal UserDetails userDetails) {
+        ChatbotConfigDto reset = chatbotContextService.resetChatbotConfig(userDetails.getUsername());
+        return ResponseEntity.ok(ApiResponse.success("Đã khôi phục cấu hình mặc định cho Chatbot AI", reset));
+    }
+
+    @PostMapping("/sessions/log")
+    @Operation(summary = "Lưu một lượt hỏi đáp (USER + BOT) vào PostgreSQL khi chế độ lưu lịch sử được bật")
+    public ResponseEntity<ApiResponse<ChatbotTurnLogResponse>> logChatTurn(
+            @RequestBody ChatbotTurnLogRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        ChatbotTurnLogResponse logged = chatbotContextService.logChatTurn(request, userDetails.getUsername());
+        return ResponseEntity.ok(ApiResponse.success(logged));
+    }
+
+    @GetMapping("/sessions")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Xem thống kê và nhật ký hội thoại Chatbot AI gần đây (Chỉ Admin)")
+    public ResponseEntity<ApiResponse<ChatbotAdminStatsDto>> getChatbotSessions(
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return ResponseEntity.ok(ApiResponse.success(chatbotContextService.getChatbotAdminStats(userDetails.getUsername())));
+    }
+
+    @DeleteMapping("/sessions/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Xóa một phiên hội thoại Chatbot khỏi nhật ký (Chỉ Admin)")
+    public ResponseEntity<ApiResponse<Void>> deleteChatbotSession(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        chatbotContextService.deleteChatbotSession(id, userDetails.getUsername());
+        return ResponseEntity.ok(ApiResponse.success("Đã xóa phiên hội thoại khỏi nhật ký", null));
+    }
+
+    @PostMapping("/sessions/{id}/delete")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Xóa một phiên hội thoại Chatbot qua POST (tương thích CDN/WAF)")
+    public ResponseEntity<ApiResponse<Void>> deleteChatbotSessionPost(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return deleteChatbotSession(id, userDetails);
+    }
+
+    @PostMapping("/sessions/clear")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Xóa toàn bộ nhật ký phiên hội thoại Chatbot AI (Chỉ Admin)")
+    public ResponseEntity<ApiResponse<Void>> clearAllChatbotSessions(
+            @AuthenticationPrincipal UserDetails userDetails) {
+        chatbotContextService.clearAllChatbotSessions(userDetails.getUsername());
+        return ResponseEntity.ok(ApiResponse.success("Đã xóa toàn bộ nhật ký hội thoại Chatbot AI", null));
     }
 
     @GetMapping("/knowledge-base")
