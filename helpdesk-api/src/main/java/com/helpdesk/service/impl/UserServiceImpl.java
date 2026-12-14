@@ -6,6 +6,7 @@ import com.helpdesk.dto.user.UserResponse;
 import com.helpdesk.entity.AgentProfile;
 import com.helpdesk.entity.Department;
 import com.helpdesk.entity.User;
+import com.helpdesk.enums.TicketStatus;
 import com.helpdesk.enums.UserRole;
 import com.helpdesk.exception.BadRequestException;
 import com.helpdesk.exception.ConflictException;
@@ -13,6 +14,7 @@ import com.helpdesk.exception.ForbiddenException;
 import com.helpdesk.exception.ResourceNotFoundException;
 import com.helpdesk.repository.AgentProfileRepository;
 import com.helpdesk.repository.DepartmentRepository;
+import com.helpdesk.repository.TicketRepository;
 import com.helpdesk.repository.UserRepository;
 import com.helpdesk.service.UserService;
 import com.helpdesk.util.DtoMapper;
@@ -26,7 +28,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -36,6 +40,7 @@ public class UserServiceImpl implements UserService {
     private final UserRepository userRepository;
     private final DepartmentRepository departmentRepository;
     private final AgentProfileRepository agentProfileRepository;
+    private final TicketRepository ticketRepository;
     private final PasswordEncoder passwordEncoder;
 
     @Override
@@ -56,8 +61,46 @@ public class UserServiceImpl implements UserService {
     @Transactional(readOnly = true)
     public List<UserResponse> getActiveAgents() {
         List<UserRole> staffRoles = List.of(UserRole.ADMIN, UserRole.MANAGER, UserRole.AGENT);
+        Map<Long, int[]> workloadMap = new HashMap<>();
+
+        if (ticketRepository != null) {
+            List<Object[]> grouped = ticketRepository.countActiveTicketsByAssigneeAndStatus(
+                    List.of(TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS, TicketStatus.PENDING)
+            );
+            if (grouped != null) {
+                for (Object[] row : grouped) {
+                    if (row == null || row.length < 3 || row[0] == null || row[1] == null || row[2] == null) {
+                        continue;
+                    }
+                    Long assigneeId = ((Number) row[0]).longValue();
+                    TicketStatus st = (TicketStatus) row[1];
+                    int cnt = ((Number) row[2]).intValue();
+                    int[] counts = workloadMap.computeIfAbsent(assigneeId, k -> new int[4]);
+                    counts[0] += cnt; // total active
+                    if (st == TicketStatus.IN_PROGRESS) {
+                        counts[1] += cnt;
+                    } else if (st == TicketStatus.ASSIGNED) {
+                        counts[2] += cnt;
+                    } else if (st == TicketStatus.PENDING) {
+                        counts[3] += cnt;
+                    }
+                }
+            }
+        }
+
         return userRepository.findByRoleInAndIsActiveTrueOrderByFullNameAsc(staffRoles).stream()
-                .map(DtoMapper::toUserResponse)
+                .map(u -> {
+                    UserResponse dto = DtoMapper.toUserResponse(u);
+                    int[] counts = workloadMap.getOrDefault(u.getId(), new int[4]);
+                    dto.setActiveTicketCount(counts[0]);
+                    dto.setInProgressTicketCount(counts[1]);
+                    dto.setAssignedWaitingIntakeCount(counts[2]);
+                    dto.setWaitingUserTicketCount(counts[3]);
+                    if (dto.getAgentProfile() != null) {
+                        dto.getAgentProfile().setCurrentTicketCount(counts[0]);
+                    }
+                    return dto;
+                })
                 .collect(Collectors.toList());
     }
 

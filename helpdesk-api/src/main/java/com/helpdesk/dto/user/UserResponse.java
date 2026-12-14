@@ -39,4 +39,12 @@ public class UserResponse {
     private OffsetDateTime createdAt;
 
     private AgentProfileDto agentProfile;
+
+    private Integer activeTicketCount;
+
+    private Integer inProgressTicketCount;
+
+    private Integer assignedWaitingIntakeCount;
+
+    private Integer waitingUserTicketCount;
 }

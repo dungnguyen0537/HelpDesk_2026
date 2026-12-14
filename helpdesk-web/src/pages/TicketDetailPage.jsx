@@ -164,11 +164,92 @@ export default function TicketDetailPage() {
         (u) => u.isActive && (u.role === 'AGENT' || u.role === 'MANAGER' || u.role === 'ADMIN')
       );
 
-  const dynamicTechnicians = sourceStaffUsers.map((u) => ({
-    id: u.backendId ?? u.id,
-    value: u.fullName,
-    label: `${u.fullName} (${u.role === 'ADMIN' ? 'Admin' : u.role === 'MANAGER' ? 'Quản Lý' : 'Kỹ Thuật'})`,
-  }));
+  const hasLoadedBackendTickets = !backendMode || tickets.some((t) => t.backendId != null);
+
+  const dynamicTechnicians = sourceStaffUsers.map((u) => {
+    const staffId = u.backendId ?? u.id;
+    const rawFullName = String(u.fullName || '').trim();
+    const baseNameLower = rawFullName.split('(')[0].trim().toLowerCase();
+    const roleLabel =
+      u.role === 'ADMIN' ? 'Admin' : u.role === 'MANAGER' ? 'Quản Lý' : 'Kỹ Thuật';
+
+    // Avoid duplicate role parentheses when fullName already includes role text e.g. "Nguyễn Văn Nam (Kỹ thuật viên)"
+    const alreadyHasRoleInName = /\((admin|quản trị|quản lý|trưởng phòng|kỹ thuật[^)]*)\)/i.test(
+      rawFullName
+    );
+    const displayIdentity = alreadyHasRoleInName
+      ? rawFullName
+      : /\([^)]+\)$/.test(rawFullName)
+      ? rawFullName.replace(/\(([^)]+)\)$/, `($1 · ${roleLabel})`)
+      : `${rawFullName} (${roleLabel})`;
+
+    let totalActive = 0;
+    let inProgressCount = 0;
+    let assignedWaitingCount = 0;
+    let waitingUserCount = 0;
+
+    if (hasLoadedBackendTickets && Array.isArray(tickets) && tickets.length > 0) {
+      tickets.forEach((t) => {
+        if (!t || ['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status)) return;
+        const matchedById =
+          t.assigneeId != null && staffId != null && String(t.assigneeId) === String(staffId);
+        const tAssigneeRaw = String(t.assignee || t.assignedTo || '').trim();
+        const tAssigneeBase = tAssigneeRaw.split('(')[0].trim().toLowerCase();
+        const matchedByName =
+          !matchedById &&
+          Boolean(
+            tAssigneeRaw &&
+              (tAssigneeRaw.toLowerCase() === rawFullName.toLowerCase() ||
+                (baseNameLower && tAssigneeBase === baseNameLower))
+          );
+        if (!matchedById && !matchedByName) return;
+
+        totalActive += 1;
+        if (t.status === 'IN_PROGRESS') {
+          inProgressCount += 1;
+        } else if (t.status === 'WAITING_USER' || t.status === 'PENDING') {
+          waitingUserCount += 1;
+        } else {
+          assignedWaitingCount += 1;
+        }
+      });
+    } else {
+      totalActive = Number(u.activeTicketCount ?? u.agentProfile?.currentTicketCount ?? 0);
+      inProgressCount = Number(u.inProgressTicketCount ?? 0);
+      assignedWaitingCount = Number(u.assignedWaitingIntakeCount ?? 0);
+      waitingUserCount = Number(u.waitingUserTicketCount ?? 0);
+    }
+
+    const maxCap = Number(u.agentProfile?.maxActiveTickets) || 5;
+    let workloadSuffix = 'Rảnh';
+    if (totalActive === 0) {
+      workloadSuffix = 'Rảnh';
+    } else if (totalActive >= maxCap) {
+      workloadSuffix = `Quá tải (${totalActive} ticket đang mở)`;
+    } else if (inProgressCount > 0) {
+      workloadSuffix =
+        totalActive > inProgressCount
+          ? `Đang xử lý ${inProgressCount} ticket (Tổng ${totalActive} ticket)`
+          : `Đang xử lý ${inProgressCount} ticket`;
+    } else if (assignedWaitingCount > 0 && waitingUserCount > 0) {
+      workloadSuffix = `Đã giao ${assignedWaitingCount} ticket · Chờ phản hồi ${waitingUserCount} ticket`;
+    } else if (assignedWaitingCount > 0) {
+      workloadSuffix = `Đang nhận ${assignedWaitingCount} ticket (Chờ tiếp nhận)`;
+    } else if (waitingUserCount > 0) {
+      workloadSuffix = `Đang chờ người dùng phản hồi (${waitingUserCount} ticket)`;
+    } else {
+      workloadSuffix = `Đang phụ trách ${totalActive} ticket`;
+    }
+
+    return {
+      id: staffId,
+      value: rawFullName,
+      totalActive,
+      inProgressCount,
+      workloadSuffix,
+      label: `${displayIdentity} - ${workloadSuffix}`,
+    };
+  });
 
   const [activeCommentTab, setActiveCommentTab] = useState('PUBLIC'); // 'PUBLIC' or 'INTERNAL'
 

@@ -79,4 +79,7 @@ public interface TicketRepository extends JpaRepository<Ticket, Long>, JpaSpecif
 
     @Query("SELECT COUNT(t) FROM Ticket t WHERE t.assignee.id = :assigneeId AND t.status IN :activeStatuses")
     int countActiveTicketsForAssignee(@Param("assigneeId") Long assigneeId, @Param("activeStatuses") Collection<TicketStatus> activeStatuses);
+
+    @Query("SELECT t.assignee.id, t.status, COUNT(t) FROM Ticket t WHERE t.assignee IS NOT NULL AND t.status IN :activeStatuses GROUP BY t.assignee.id, t.status")
+    List<Object[]> countActiveTicketsByAssigneeAndStatus(@Param("activeStatuses") Collection<TicketStatus> activeStatuses);
 }
