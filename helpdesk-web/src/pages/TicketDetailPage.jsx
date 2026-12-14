@@ -444,16 +444,20 @@ export default function TicketDetailPage() {
     }
 
     setIsSavingTicketMeta(true);
-    const result = await updateTicketStatus(ticket.id, newStatus);
-    setIsSavingTicketMeta(false);
-
-    if (result && result.ok === false) {
-      setAssigneeWarning(result.error || 'Không thể cập nhật trạng thái phiếu. Vui lòng thử lại.');
-      return;
-    }
-    if (backendMode) {
-      const statusLabel = TICKET_STATUS[newStatus]?.label || newStatus;
-      showTimedSaveSuccess(`Đã lưu trạng thái: ${statusLabel}`);
+    try {
+      const result = await updateTicketStatus(ticket.id, newStatus);
+      if (result && result.ok === false) {
+        setAssigneeWarning(result.error || 'Không thể cập nhật trạng thái phiếu. Vui lòng thử lại.');
+        return;
+      }
+      if (backendMode) {
+        const statusLabel = TICKET_STATUS[newStatus]?.label || newStatus;
+        showTimedSaveSuccess(`Đã lưu trạng thái: ${statusLabel}`);
+      }
+    } catch (err) {
+      setAssigneeWarning(err?.message || 'Không thể cập nhật trạng thái phiếu. Vui lòng thử lại.');
+    } finally {
+      setIsSavingTicketMeta(false);
     }
   };
 
@@ -466,12 +470,17 @@ export default function TicketDetailPage() {
     setShowResolveModal(false);
     setResolveForm({ reason: '', solution: '' });
     setIsSavingTicketMeta(true);
-    const result = await resolveTicket(ticket.id, reason, solution);
-    setIsSavingTicketMeta(false);
-    if (result && result.ok === false) {
-      setAssigneeWarning(result.error || 'Không thể lưu kết quả giải quyết phiếu.');
-    } else if (backendMode) {
-      showTimedSaveSuccess('Đã ghi nhận kết quả giải quyết phiếu');
+    try {
+      const result = await resolveTicket(ticket.id, reason, solution);
+      if (result && result.ok === false) {
+        setAssigneeWarning(result.error || 'Không thể lưu kết quả giải quyết phiếu.');
+      } else if (backendMode) {
+        showTimedSaveSuccess('Đã ghi nhận kết quả giải quyết phiếu');
+      }
+    } catch (err) {
+      setAssigneeWarning(err?.message || 'Không thể lưu kết quả giải quyết phiếu.');
+    } finally {
+      setIsSavingTicketMeta(false);
     }
   };
 
@@ -481,12 +490,17 @@ export default function TicketDetailPage() {
 
     if (!selectedOptionValue) {
       setIsSavingTicketMeta(true);
-      const res = await assignTicket(ticket.id, '', null);
-      setIsSavingTicketMeta(false);
-      if (res && res.ok === false) {
-        setAssigneeWarning(res.error || 'Không thể hủy phân công trên máy chủ.');
-      } else if (backendMode) {
-        showTimedSaveSuccess('Đã hủy phân công người phụ trách');
+      try {
+        const res = await assignTicket(ticket.id, '', null);
+        if (res && res.ok === false) {
+          setAssigneeWarning(res.error || 'Không thể hủy phân công trên máy chủ.');
+        } else if (backendMode) {
+          showTimedSaveSuccess('Đã hủy phân công người phụ trách');
+        }
+      } catch (err) {
+        setAssigneeWarning(err?.message || 'Không thể hủy phân công trên máy chủ.');
+      } finally {
+        setIsSavingTicketMeta(false);
       }
       return;
     }
@@ -500,12 +514,17 @@ export default function TicketDetailPage() {
     }
 
     setIsSavingTicketMeta(true);
-    const res = await assignTicket(ticket.id, matchedTech.value, matchedTech.id);
-    setIsSavingTicketMeta(false);
-    if (res && res.ok === false) {
-      setAssigneeWarning(res.error || 'Không thể lưu phân công người phụ trách lên máy chủ.');
-    } else if (backendMode) {
-      showTimedSaveSuccess(`Đã phân công: ${matchedTech.value}`);
+    try {
+      const res = await assignTicket(ticket.id, matchedTech.value, matchedTech.id);
+      if (res && res.ok === false) {
+        setAssigneeWarning(res.error || 'Không thể lưu phân công người phụ trách lên máy chủ.');
+      } else if (backendMode) {
+        showTimedSaveSuccess(`Đã phân công: ${matchedTech.value}`);
+      }
+    } catch (err) {
+      setAssigneeWarning(err?.message || 'Không thể lưu phân công người phụ trách lên máy chủ.');
+    } finally {
+      setIsSavingTicketMeta(false);
     }
   };
 
@@ -772,32 +791,20 @@ export default function TicketDetailPage() {
             <>
               {ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED' && ticket.status !== 'CANCELLED' ? (
                 <>
-                  {!hasAssignee && (
-                    isDispatcher ? (
-                      <button
-                        type="button"
-                        onClick={focusAssigneeControl}
-                        className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition-colors cursor-pointer"
-                        title="Bấm để chuyển đến mục chọn người phụ trách ở khung bên phải"
-                      >
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
-                        <span>
-                          {isAwaitingAcceptance
-                            ? 'Phân công người phụ trách trước khi tiếp nhận'
-                            : 'Chọn bổ sung người phụ trách cho phiếu'}
-                        </span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleSelfClaim}
-                        disabled={isSavingTicketMeta}
-                        className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary-50 text-primary-700 border border-primary-300 hover:bg-primary-100 disabled:opacity-60 transition-colors cursor-pointer"
-                      >
-                        <User className="w-3.5 h-3.5 text-primary-600 flex-shrink-0" />
-                        <span>Tự nhận phụ trách phiếu</span>
-                      </button>
-                    )
+                  {!hasAssignee && isDispatcher && (
+                    <button
+                      type="button"
+                      onClick={focusAssigneeControl}
+                      className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition-colors cursor-pointer"
+                      title="Bấm để chuyển đến mục chọn người phụ trách ở khung bên phải"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
+                      <span>
+                        {isAwaitingAcceptance
+                          ? 'Phân công người phụ trách trước khi tiếp nhận'
+                          : 'Chọn bổ sung người phụ trách cho phiếu'}
+                      </span>
+                    </button>
                   )}
 
                   {ticket.status !== 'WAITING_USER' ? (
@@ -1713,13 +1720,19 @@ export default function TicketDetailPage() {
                     value={ticket.priority || 'MEDIUM'}
                     disabled={isSavingTicketMeta}
                     onChange={async (e) => {
+                      const nextPriority = e.target.value;
                       setIsSavingTicketMeta(true);
-                      const res = await updateTicketPriority(ticket.id, e.target.value);
-                      setIsSavingTicketMeta(false);
-                      if (res && res.ok === false) {
-                        setAssigneeWarning(res.error || 'Không thể cập nhật mức độ ưu tiên.');
-                      } else if (backendMode) {
-                        showTimedSaveSuccess('Đã cập nhật mức độ ưu tiên & SLA');
+                      try {
+                        const res = await updateTicketPriority(ticket.id, nextPriority);
+                        if (res && res.ok === false) {
+                          setAssigneeWarning(res.error || 'Không thể cập nhật mức độ ưu tiên.');
+                        } else if (backendMode) {
+                          showTimedSaveSuccess('Đã cập nhật mức độ ưu tiên & SLA');
+                        }
+                      } catch (err) {
+                        setAssigneeWarning(err?.message || 'Không thể cập nhật mức độ ưu tiên.');
+                      } finally {
+                        setIsSavingTicketMeta(false);
                       }
                     }}
                     className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500 disabled:opacity-60"

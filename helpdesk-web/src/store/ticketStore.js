@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useAdminStore } from './adminStore';
+import { useAuthStore } from './authStore';
 import { ticketApi } from '../api/ticketApi';
 import { isBackendSession } from '../api/axiosClient';
 import { publishCrossTabTicketEvent } from '../services/ticketRealtimeClient';
@@ -1291,7 +1292,7 @@ export const useTicketStore = create(
 
       // Assign technician (supports unassigning cleanly when assigneeName is empty & serializes before status updates)
       assignTicket: (ticketId, assigneeName, assigneeId = null) => {
-        const currentRole = useAuthStore.getState().user?.role;
+        const currentRole = useAuthStore.getState()?.user?.role;
         if (currentRole === 'CUSTOMER' || currentRole === 'AGENT') {
           return Promise.resolve({
             ok: false,
@@ -1419,6 +1420,13 @@ export const useTicketStore = create(
 
       // Update ticket priority & recalculate SLA (UC 2.6.5)
       updateTicketPriority: (ticketId, newPriority) => {
+        const currentRole = useAuthStore.getState()?.user?.role;
+        if (currentRole === 'CUSTOMER' || currentRole === 'AGENT') {
+          return Promise.resolve({
+            ok: false,
+            error: 'Chỉ Quản lý hoặc Quản trị viên mới có quyền điều chỉnh mức độ ưu tiên.',
+          });
+        }
         const { time, date, iso } = getCurrentTimestamp();
         const resolved = resolvePriority(newPriority);
         const sla = calculateSLA(resolved);
