@@ -22,9 +22,9 @@ import { useAuthStore } from '../store/authStore';
 
 const ROLES_LIST = [
   { value: 'CUSTOMER', label: 'Cán bộ / Người dùng (CUSTOMER)', desc: 'Tạo phiếu và theo dõi tiến độ sự cố' },
-  { value: 'AGENT', label: 'Kỹ thuật viên (AGENT)', desc: 'Tiếp nhận, xử lý sự cố và ghi nhận giải pháp' },
-  { value: 'MANAGER', label: 'Trưởng phòng / Quản lý (MANAGER)', desc: 'Điều phối nhân sự, giám sát SLA và xem báo cáo' },
-  { value: 'ADMIN', label: 'Quản trị viên Hệ thống (ADMIN)', desc: 'Toàn quyền cấu hình tài khoản, SLA và hệ thống' },
+  { value: 'AGENT', label: 'Kỹ thuật viên (AGENT)', desc: 'Trực tiếp Tiếp nhận, xử lý sự cố và Giải quyết phiếu được Quản lý giao' },
+  { value: 'MANAGER', label: 'Trưởng phòng / Quản lý (MANAGER)', desc: 'Duy nhất có quyền phân công phiếu cho Kỹ thuật viên, giám sát SLA và báo cáo' },
+  { value: 'ADMIN', label: 'Quản trị viên Hệ thống (ADMIN)', desc: 'Quản trị cấu hình tài khoản, phòng ban, SLA, Chatbot AI và giám sát hệ thống' },
 ];
 
 export default function AdminUsersPage() {

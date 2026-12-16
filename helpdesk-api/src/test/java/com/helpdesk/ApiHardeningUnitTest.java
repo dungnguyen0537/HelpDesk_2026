@@ -205,18 +205,26 @@ class ApiHardeningUnitTest {
         }
 
         @Test
-        void getActiveAgents_returnsActiveStaffRoles() {
+        void getActiveAgents_returnsStrictlyActiveAgentRoleWithWorkloadCounts() {
             User agent = User.builder().id(3L).username("agent").fullName("Trần Văn Bình").role(UserRole.AGENT).isActive(true).build();
-            User manager = User.builder().id(2L).username("manager").fullName("Lê Thị Cúc").role(UserRole.MANAGER).isActive(true).build();
 
+            when(ticketRepository.countActiveTicketsByAssigneeAndStatus(
+                    List.of(TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS, TicketStatus.PENDING)
+            )).thenReturn(List.of(
+                    new Object[]{3L, TicketStatus.IN_PROGRESS, 2L},
+                    new Object[]{3L, TicketStatus.ASSIGNED, 1L}
+            ));
             when(userRepository.findByRoleInAndIsActiveTrueOrderByFullNameAsc(
-                    List.of(UserRole.ADMIN, UserRole.MANAGER, UserRole.AGENT)
-            )).thenReturn(List.of(manager, agent));
+                    List.of(UserRole.AGENT)
+            )).thenReturn(List.of(agent));
 
             List<UserResponse> result = userService.getActiveAgents();
-            assertEquals(2, result.size());
-            assertEquals(UserRole.MANAGER, result.get(0).getRole());
-            assertEquals(UserRole.AGENT, result.get(1).getRole());
+            assertEquals(1, result.size());
+            assertEquals(UserRole.AGENT, result.get(0).getRole());
+            assertEquals(3, result.get(0).getActiveTicketCount());
+            assertEquals(2, result.get(0).getInProgressTicketCount());
+            assertEquals(1, result.get(0).getAssignedWaitingIntakeCount());
+            assertEquals(0, result.get(0).getWaitingUserTicketCount());
         }
 
         @Test
@@ -379,11 +387,12 @@ class ApiHardeningUnitTest {
         }
 
         @Test
-        void roleHierarchy_agentStrictlyScopedToAssignedTickets_whileManagerAndAdminDispatch() {
+        void roleHierarchy_onlyManagerAssignsToActiveAgent_andOnlyAssignedAgentProcessesStatus() {
             User customer = User.builder().id(5L).username("customer").role(UserRole.CUSTOMER).isActive(true).build();
             User agent1 = User.builder().id(3L).username("agent").fullName("Trần Văn Bình").role(UserRole.AGENT).isActive(true).build();
             User agent2 = User.builder().id(4L).username("agent2").fullName("Lê Văn Cường").role(UserRole.AGENT).isActive(true).build();
             User manager = User.builder().id(2L).username("manager").fullName("Lê Thị Cúc").role(UserRole.MANAGER).isActive(true).build();
+            User admin = User.builder().id(1L).username("admin").fullName("Quản trị viên Hệ thống").role(UserRole.ADMIN).isActive(true).build();
 
             Ticket ticket = Ticket.builder()
                     .id(55L)
@@ -397,13 +406,21 @@ class ApiHardeningUnitTest {
             when(userRepository.findByUsername("agent")).thenReturn(Optional.of(agent1));
             when(userRepository.findByUsername("agent2")).thenReturn(Optional.of(agent2));
             when(userRepository.findByUsername("manager")).thenReturn(Optional.of(manager));
+            when(userRepository.findByUsername("admin")).thenReturn(Optional.of(admin));
+            when(userRepository.findByUsername("customer")).thenReturn(Optional.of(customer));
 
-            // Agent CANNOT assign, self-claim, unassign, or view/update unassigned tickets
+            // ONLY MANAGER can assign: ADMIN, AGENT, and CUSTOMER are strictly forbidden
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(3L).build(), "admin")
+            );
             assertThrows(ForbiddenException.class, () ->
                     ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(3L).build(), "agent")
             );
             assertThrows(ForbiddenException.class, () ->
                     ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(4L).build(), "agent")
+            );
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(3L).build(), "customer")
             );
             assertThrows(ForbiddenException.class, () ->
                     ticketService.getTicketById(55L, "agent")
@@ -412,7 +429,21 @@ class ApiHardeningUnitTest {
                     ticketService.updateStatus(55L, UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(), "agent")
             );
 
-            // Manager assigns ticket to agent1 -> status moves to ASSIGNED
+            // MANAGER CANNOT assign ticket to ADMIN, MANAGER, or CUSTOMER — only to active AGENT
+            when(userRepository.findById(1L)).thenReturn(Optional.of(admin));
+            when(userRepository.findById(2L)).thenReturn(Optional.of(manager));
+            when(userRepository.findById(5L)).thenReturn(Optional.of(customer));
+            assertThrows(BadRequestException.class, () ->
+                    ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(1L).build(), "manager")
+            );
+            assertThrows(BadRequestException.class, () ->
+                    ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(2L).build(), "manager")
+            );
+            assertThrows(BadRequestException.class, () ->
+                    ticketService.assignTicket(55L, AssignTicketRequest.builder().assigneeId(5L).build(), "manager")
+            );
+
+            // Manager assigns ticket to active agent1 -> status moves to ASSIGNED
             when(userRepository.findById(3L)).thenReturn(Optional.of(agent1));
             when(ticketRepository.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
             TicketResponse assignedToAgent1 = ticketService.assignTicket(
@@ -423,9 +454,18 @@ class ApiHardeningUnitTest {
             assertEquals(TicketStatus.ASSIGNED, assignedToAgent1.getStatus());
             assertEquals(3L, assignedToAgent1.getAssignee().getId());
 
-            // Now agent1 CAN view and accept (IN_PROGRESS), while agent2 is strictly blocked
+            // Now agent1 CAN view and accept (IN_PROGRESS), while agent2, manager, and admin are blocked from accepting
             assertNotNull(ticketService.getTicketById(55L, "agent"));
             assertThrows(ForbiddenException.class, () -> ticketService.getTicketById(55L, "agent2"));
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.updateStatus(55L, UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(), "agent2")
+            );
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.updateStatus(55L, UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(), "manager")
+            );
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.updateStatus(55L, UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(), "admin")
+            );
 
             TicketResponse accepted = ticketService.updateStatus(
                     55L,
@@ -605,7 +645,7 @@ class ApiHardeningUnitTest {
         }
 
         @Test
-        void updateStatus_blocksStaffAcceptanceUntilAssigneeIsAssigned_andRevertsToNewOnUnassign() {
+        void updateStatus_forbidsAdminAndManagerEvenAfterAssignment_andRevertsToNewOnUnassign() {
             User customer = User.builder().id(5L).username("customer").role(UserRole.CUSTOMER).isActive(true).build();
             User agent = User.builder().id(3L).username("agent").fullName("Trần Văn Bình").role(UserRole.AGENT).isActive(true).build();
             User manager = User.builder().id(2L).username("manager").fullName("Lê Thị Cúc").role(UserRole.MANAGER).isActive(true).build();
@@ -623,24 +663,32 @@ class ApiHardeningUnitTest {
             when(ticketRepository.findById(202L)).thenReturn(Optional.of(unassignedTicket));
             when(userRepository.findByUsername("admin")).thenReturn(Optional.of(admin));
             when(userRepository.findByUsername("manager")).thenReturn(Optional.of(manager));
+            when(userRepository.findByUsername("agent")).thenReturn(Optional.of(agent));
 
-            // Admin & Manager CANNOT accept (IN_PROGRESS / RESOLVED) while ticket has no assignee
-            assertThrows(BadRequestException.class, () ->
+            // Admin, Manager, and unassigned Agent CANNOT accept (IN_PROGRESS / RESOLVED)
+            assertThrows(ForbiddenException.class, () ->
                     ticketService.updateStatus(
                             202L,
                             UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
                             "admin"
                     )
             );
-            assertThrows(BadRequestException.class, () ->
+            assertThrows(ForbiddenException.class, () ->
                     ticketService.updateStatus(
                             202L,
                             UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
                             "manager"
                     )
             );
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.updateStatus(
+                            202L,
+                            UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
+                            "agent"
+                    )
+            );
 
-            // Once Manager assigns Agent, ticket moves to ASSIGNED and Admin/Manager CAN accept (IN_PROGRESS)
+            // Manager assigns Agent -> ticket moves to ASSIGNED
             when(userRepository.findById(3L)).thenReturn(Optional.of(agent));
             when(ticketRepository.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -652,14 +700,38 @@ class ApiHardeningUnitTest {
             assertEquals(TicketStatus.ASSIGNED, assigned.getStatus());
             assertNotNull(assigned.getAssignee());
 
+            // Even AFTER assignment, BOTH Admin and Manager remain strictly forbidden from IN_PROGRESS / PENDING / RESOLVED
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.updateStatus(
+                            202L,
+                            UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
+                            "admin"
+                    )
+            );
+            assertThrows(ForbiddenException.class, () ->
+                    ticketService.updateStatus(
+                            202L,
+                            UpdateTicketStatusRequest.builder().status(TicketStatus.RESOLVED).build(),
+                            "manager"
+                    )
+            );
+
+            // ONLY the assigned AGENT can transition to IN_PROGRESS / PENDING / RESOLVED
             TicketResponse accepted = ticketService.updateStatus(
                     202L,
                     UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
-                    "admin"
+                    "agent"
             );
             assertEquals(TicketStatus.IN_PROGRESS, accepted.getStatus());
 
-            // Unassigning an IN_PROGRESS ticket reverts status back to NEW and re-blocks IN_PROGRESS
+            TicketResponse paused = ticketService.updateStatus(
+                    202L,
+                    UpdateTicketStatusRequest.builder().status(TicketStatus.PENDING).build(),
+                    "agent"
+            );
+            assertEquals(TicketStatus.PENDING, paused.getStatus());
+
+            // Unassigning a PENDING/IN_PROGRESS ticket reverts status back to NEW and re-blocks Agent
             TicketResponse unassignedAgain = ticketService.assignTicket(
                     202L,
                     AssignTicketRequest.builder().assigneeId(null).build(),
@@ -668,11 +740,11 @@ class ApiHardeningUnitTest {
             assertEquals(TicketStatus.NEW, unassignedAgain.getStatus());
             assertNull(unassignedAgain.getAssignee());
 
-            assertThrows(BadRequestException.class, () ->
+            assertThrows(ForbiddenException.class, () ->
                     ticketService.updateStatus(
                             202L,
                             UpdateTicketStatusRequest.builder().status(TicketStatus.IN_PROGRESS).build(),
-                            "admin"
+                            "agent"
                     )
             );
         }
@@ -756,7 +828,7 @@ class ApiHardeningUnitTest {
         @Test
         void updateStatus_formatsResolvedAndClosedCommentsMultilineWithoutRawStatusPrefix() {
             User customer = User.builder().id(10L).username("nvd").fullName("Hi NV").role(UserRole.CUSTOMER).isActive(true).build();
-            User admin = User.builder().id(1L).username("admin").fullName("Quản trị viên Hệ thống").role(UserRole.ADMIN).isActive(true).build();
+            User assignedAgent = User.builder().id(3L).username("agent").fullName("Trần Văn Bình").role(UserRole.AGENT).isActive(true).build();
 
             Ticket ticket = Ticket.builder()
                     .id(4L)
@@ -765,12 +837,12 @@ class ApiHardeningUnitTest {
                     .description("test")
                     .status(TicketStatus.IN_PROGRESS)
                     .creator(customer)
-                    .assignee(admin)
+                    .assignee(assignedAgent)
                     .createdAt(OffsetDateTime.now().minusMinutes(10))
                     .build();
 
             when(ticketRepository.findById(4L)).thenReturn(Optional.of(ticket));
-            when(userRepository.findByUsername("admin")).thenReturn(Optional.of(admin));
+            when(userRepository.findByUsername("agent")).thenReturn(Optional.of(assignedAgent));
             when(userRepository.findByUsername("nvd")).thenReturn(Optional.of(customer));
             when(ticketRepository.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
             when(ticketCommentRepository.save(any(TicketComment.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -781,7 +853,7 @@ class ApiHardeningUnitTest {
                             .status(TicketStatus.RESOLVED)
                             .solutionNote("Nguyên nhân: hi. Giải pháp: done")
                             .build(),
-                    "admin"
+                    "agent"
             );
 
             ticketService.updateStatus(
@@ -916,7 +988,7 @@ class ApiHardeningUnitTest {
 
     @Nested
     @WebMvcTest(controllers = com.helpdesk.controller.TicketController.class)
-    @Import({SecurityConfig.class, JwtAuthenticationFilter.class})
+    @Import({SecurityConfig.class, JwtAuthenticationFilter.class, com.helpdesk.exception.GlobalExceptionHandler.class})
     class TicketPostMutationCompatibilityTest {
 
         @Autowired
@@ -938,7 +1010,7 @@ class ApiHardeningUnitTest {
         private UserDetailsService userDetailsService;
 
         @Test
-        void postAssignAndPostStatus_routeCleanlyThroughCdnSafePostEndpoints() throws Exception {
+        void postAssignAndPostStatus_enforceManagerOnlyAssignAndAgentCustomerOnlyStatus() throws Exception {
             TicketResponse assignedResp = TicketResponse.builder()
                     .id(4L)
                     .ticketNumber("TIK-20261212-8722")
@@ -952,30 +1024,68 @@ class ApiHardeningUnitTest {
                     .assignee(UserResponse.builder().id(3L).fullName("Nguyễn Văn Nam").role(UserRole.AGENT).build())
                     .build();
 
-            when(ticketService.assignTicket(eq(4L), any(AssignTicketRequest.class), eq("admin")))
+            when(ticketService.assignTicket(eq(4L), any(AssignTicketRequest.class), eq("manager")))
                     .thenReturn(assignedResp);
-            when(ticketService.updateStatus(eq(4L), any(UpdateTicketStatusRequest.class), eq("admin")))
+            when(ticketService.updateStatus(eq(4L), any(UpdateTicketStatusRequest.class), eq("agent")))
                     .thenReturn(inProgressResp);
 
-            org.springframework.security.core.userdetails.User principal =
+            org.springframework.security.core.userdetails.User adminPrincipal =
                     new org.springframework.security.core.userdetails.User(
-                            "admin",
-                            "hashed",
-                            List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
+                            "admin", "hashed", List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))
                     );
-            UsernamePasswordAuthenticationToken authToken =
-                    new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+            UsernamePasswordAuthenticationToken adminAuth =
+                    new UsernamePasswordAuthenticationToken(adminPrincipal, null, adminPrincipal.getAuthorities());
+
+            org.springframework.security.core.userdetails.User managerPrincipal =
+                    new org.springframework.security.core.userdetails.User(
+                            "manager", "hashed", List.of(new SimpleGrantedAuthority("ROLE_MANAGER"))
+                    );
+            UsernamePasswordAuthenticationToken managerAuth =
+                    new UsernamePasswordAuthenticationToken(managerPrincipal, null, managerPrincipal.getAuthorities());
+
+            org.springframework.security.core.userdetails.User agentPrincipal =
+                    new org.springframework.security.core.userdetails.User(
+                            "agent", "hashed", List.of(new SimpleGrantedAuthority("ROLE_AGENT"))
+                    );
+            UsernamePasswordAuthenticationToken agentAuth =
+                    new UsernamePasswordAuthenticationToken(agentPrincipal, null, agentPrincipal.getAuthorities());
+
+            // 1. ADMIN and AGENT are rejected with 403 on /assign; ONLY MANAGER succeeds with 200
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/tickets/4/assign")
+                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(adminAuth))
+                            .contentType("application/json")
+                            .content("{\"assigneeId\":3}"))
+                    .andExpect(status().isForbidden());
 
             mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/tickets/4/assign")
-                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(authToken))
+                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(agentAuth))
+                            .contentType("application/json")
+                            .content("{\"assigneeId\":3}"))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/tickets/4/assign")
+                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(managerAuth))
                             .contentType("application/json")
                             .content("{\"assigneeId\":3}"))
                     .andExpect(status().isOk())
                     .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.success").value(true))
                     .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.status").value("ASSIGNED"));
 
+            // 2. ADMIN and MANAGER are rejected with 403 on /status; assigned AGENT succeeds with 200
             mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/tickets/4/status")
-                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(authToken))
+                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(adminAuth))
+                            .contentType("application/json")
+                            .content("{\"status\":\"IN_PROGRESS\"}"))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/tickets/4/status")
+                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(managerAuth))
+                            .contentType("application/json")
+                            .content("{\"status\":\"IN_PROGRESS\"}"))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/tickets/4/status")
+                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication(agentAuth))
                             .contentType("application/json")
                             .content("{\"status\":\"IN_PROGRESS\"}"))
                     .andExpect(status().isOk())

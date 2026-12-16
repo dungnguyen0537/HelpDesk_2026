@@ -45,7 +45,7 @@ public class UserController {
 
     @GetMapping("/agents")
     @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'AGENT')")
-    @Operation(summary = "Lấy danh sách nhân sự hỗ trợ đang hoạt động (Admin/Manager/Agent)")
+    @Operation(summary = "Lấy danh sách Kỹ thuật viên (AGENT) đang hoạt động kèm tải công việc")
     public ResponseEntity<ApiResponse<List<UserResponse>>> getActiveAgents() {
         List<UserResponse> response = userService.getActiveAgents();
         return ResponseEntity.ok(ApiResponse.success(response));

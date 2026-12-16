@@ -268,8 +268,8 @@ export const initialTickets = [
     category: 'Tài khoản & Phân quyền',
     creator: 'Đặng Tuấn Anh (Tài chính)',
     creatorEmail: 'anh.dt@company.com',
-    assignee: 'Lê Thị Cúc',
-    assignedTo: 'Lê Thị Cúc (Quản Lý Dịch Vụ)',
+    assignee: 'Trần Văn Bình',
+    assignedTo: 'Trần Văn Bình (Kỹ Thuật Viên IT)',
     status: 'RESOLVED',
     priority: 'MEDIUM',
     createdAt: '2026-09-25T09:00:00Z',
@@ -286,7 +286,7 @@ export const initialTickets = [
     comments: [
       {
         id: 1,
-        author: 'Lê Thị Cúc',
+        author: 'Trần Văn Bình',
         role: 'AGENT',
         time: '2 ngày trước',
         createdAt: '2026-09-25T16:20:00Z',
@@ -654,10 +654,29 @@ const extractBackendErrorMessage = (err, fallbackMsg) => {
     err?.response?.data?.message ||
     err?.response?.data?.error ||
     (err?.response?.status === 403
-      ? 'Yêu cầu bị từ chối quyền hoặc tường lửa chặn kết nối. Vui lòng thử lại.'
+      ? 'Thao tác bị từ chối theo quy định phân quyền vai trò (RBAC).'
       : null) ||
     err?.message;
   return msg && typeof msg === 'string' && !msg.includes('<!DOCTYPE') ? msg : fallbackMsg;
+};
+
+const isTicketAssignedToAgentUser = (ticket, currentUser) => {
+  if (!ticket || !currentUser || currentUser.role !== 'AGENT') return false;
+  const uid = currentUser.backendId ?? currentUser.id;
+  if (
+    ticket.assigneeId != null &&
+    uid != null &&
+    (!isBackendSession() || ticket.backendId != null) &&
+    Number(ticket.assigneeId) === Number(uid)
+  ) {
+    return true;
+  }
+  const agentBaseName = String(currentUser.fullName || '').split('(')[0].toLowerCase().trim();
+  const tAssigneeBase = String(ticket.assignee || ticket.assignedTo || '')
+    .split('(')[0]
+    .toLowerCase()
+    .trim();
+  return Boolean(agentBaseName && tAssigneeBase && agentBaseName === tAssigneeBase);
 };
 
 export const useTicketStore = create(
@@ -1131,10 +1150,38 @@ export const useTicketStore = create(
         return newTicket;
       },
 
-      // Update ticket status (enforces mandatory assignee before active processing & serializes after assignTicket)
+      // Update ticket status (strictly blocks MANAGER/ADMIN; only assigned AGENT transitions IN_PROGRESS / WAITING_USER / RESOLVED)
       updateTicketStatus: (ticketId, newStatus) => {
-        const { time, date, iso } = getCurrentTimestamp();
+        const currentUser = useAuthStore.getState()?.user;
+        const currentRole = currentUser?.role;
         const target = get().tickets.find((t) => t.id === ticketId);
+
+        if (currentRole === 'MANAGER' || currentRole === 'ADMIN') {
+          return Promise.resolve({
+            ok: false,
+            error:
+              'Quản lý và Quản trị viên không được bấm Tiếp nhận / Giải quyết phiếu — chỉ Kỹ thuật viên (AGENT) đang được gán mới được chuyển trạng thái xử lý.',
+          });
+        }
+
+        if (currentRole === 'AGENT') {
+          if (!['IN_PROGRESS', 'WAITING_USER', 'PENDING', 'RESOLVED'].includes(newStatus)) {
+            return Promise.resolve({
+              ok: false,
+              error:
+                'Kỹ thuật viên chỉ được chuyển trạng thái sang Đang xử lý (IN_PROGRESS), Chờ người dùng (PENDING) hoặc Đã giải quyết (RESOLVED).',
+            });
+          }
+          if (!isTicketAssignedToAgentUser(target, currentUser)) {
+            return Promise.resolve({
+              ok: false,
+              error:
+                'Chỉ Kỹ thuật viên (AGENT) đang được phân công trực tiếp mới có quyền chuyển trạng thái phiếu này.',
+            });
+          }
+        }
+
+        const { time, date, iso } = getCurrentTimestamp();
         const targetHasAssignee = Boolean((target?.assignee || target?.assignedTo || '').trim());
         const requiresAssignee = [
           'ASSIGNED',
@@ -1290,18 +1337,33 @@ export const useTicketStore = create(
         return Promise.resolve({ ok: true });
       },
 
-      // Assign technician (supports unassigning cleanly when assigneeName is empty & serializes before status updates)
+      // Assign technician (ONLY MANAGER can assign/unassign, and ONLY to AGENT accounts)
       assignTicket: (ticketId, assigneeName, assigneeId = null) => {
         const currentRole = useAuthStore.getState()?.user?.role;
-        if (currentRole === 'CUSTOMER' || currentRole === 'AGENT') {
+        if (currentRole !== 'MANAGER') {
           return Promise.resolve({
             ok: false,
-            error: 'Chỉ Quản lý hoặc Quản trị viên mới có quyền phân công phiếu hỗ trợ.',
+            error: 'Chỉ duy nhất Quản lý (MANAGER) mới có quyền phân công phiếu hỗ trợ.',
           });
         }
         const { time, date, iso } = getCurrentTimestamp();
         const cleanAssignee = (assigneeName || '').trim();
         const target = get().tickets.find((t) => t.id === ticketId);
+
+        if (target && (target.status === 'CLOSED' || target.status === 'CANCELLED')) {
+          return Promise.resolve({
+            ok: false,
+            error: 'Không thể thay đổi phân công cho phiếu đã đóng hoặc đã hủy.',
+          });
+        }
+
+        if (!cleanAssignee && target?.status === 'RESOLVED') {
+          return Promise.resolve({
+            ok: false,
+            error:
+              'Phiếu đã giải quyết đang chờ người dùng nghiệm thu, chỉ có thể chuyển giao sang Kỹ thuật viên khác.',
+          });
+        }
 
         if (target?.backendId && isBackendSession() && cleanAssignee && !assigneeId) {
           return Promise.resolve({
@@ -1593,10 +1655,18 @@ export const useTicketStore = create(
         }
       },
 
-      // Resolve ticket with mandatory cause, solution, and assigned handler
+      // Resolve ticket with mandatory cause, solution, and strictly assigned AGENT only
       resolveTicket: (ticketId, resolutionReason, solutionText) => {
+        const currentUser = useAuthStore.getState()?.user;
         const { time, date, iso } = getCurrentTimestamp();
         const target = get().tickets.find((t) => t.id === ticketId);
+        if (!currentUser || currentUser.role !== 'AGENT' || !isTicketAssignedToAgentUser(target, currentUser)) {
+          return Promise.resolve({
+            ok: false,
+            error:
+              'Quản lý và Quản trị viên không được giải quyết phiếu — chỉ Kỹ thuật viên (AGENT) đang được gán mới được đánh dấu Đã giải quyết.',
+          });
+        }
         const targetHasAssignee = Boolean((target?.assignee || target?.assignedTo || '').trim());
         if (!targetHasAssignee) {
           return Promise.resolve({
@@ -1755,7 +1825,7 @@ export const useTicketStore = create(
               if (willEscalate) {
                 try {
                   const savedUser = JSON.parse(localStorage.getItem('helpdesk_user') || 'null');
-                  if (savedUser?.role && savedUser.role !== 'CUSTOMER') {
+                  if (savedUser?.role === 'ADMIN' || savedUser?.role === 'MANAGER') {
                     const prioRes = await ticketApi.updateTicketPriority(target.backendId, 'URGENT');
                     mapped = reconcileAuthoritativeTicket(ticketId, prioRes) || mapped;
                   }

@@ -88,7 +88,8 @@ public class TicketController {
     }
 
     @PatchMapping("/{id}/status")
-    @Operation(summary = "Cập nhật trạng thái ticket")
+    @PreAuthorize("hasAnyRole('AGENT', 'CUSTOMER')")
+    @Operation(summary = "Cập nhật trạng thái ticket (Chỉ Kỹ thuật viên được giao hoặc Người tạo phiếu)")
     public ResponseEntity<ApiResponse<TicketResponse>> updateStatusPatch(
             @PathVariable Long id,
             @Valid @RequestBody UpdateTicketStatusRequest request,
@@ -98,7 +99,8 @@ public class TicketController {
     }
 
     @PutMapping("/{id}/status")
-    @Operation(summary = "Cập nhật trạng thái ticket (PUT)")
+    @PreAuthorize("hasAnyRole('AGENT', 'CUSTOMER')")
+    @Operation(summary = "Cập nhật trạng thái ticket (PUT - Chỉ Kỹ thuật viên được giao hoặc Người tạo phiếu)")
     public ResponseEntity<ApiResponse<TicketResponse>> updateStatusPut(
             @PathVariable Long id,
             @Valid @RequestBody UpdateTicketStatusRequest request,
@@ -107,6 +109,7 @@ public class TicketController {
     }
 
     @PostMapping("/{id}/status")
+    @PreAuthorize("hasAnyRole('AGENT', 'CUSTOMER')")
     @Operation(summary = "Cập nhật trạng thái ticket (POST - tương thích CDN/WAF)")
     public ResponseEntity<ApiResponse<TicketResponse>> updateStatusPost(
             @PathVariable Long id,
@@ -147,8 +150,8 @@ public class TicketController {
     }
 
     @PatchMapping("/{id}/assign")
-    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
-    @Operation(summary = "Phân công người xử lý ticket (Quản lý / Quản trị viên)")
+    @PreAuthorize("hasRole('MANAGER')")
+    @Operation(summary = "Phân công kỹ thuật viên (AGENT) xử lý ticket (Chỉ duy nhất Quản lý)")
     public ResponseEntity<ApiResponse<TicketResponse>> assignTicketPatch(
             @PathVariable Long id,
             @Valid @RequestBody AssignTicketRequest request,
@@ -158,8 +161,8 @@ public class TicketController {
     }
 
     @PutMapping("/{id}/assign")
-    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
-    @Operation(summary = "Phân công người xử lý ticket (PUT)")
+    @PreAuthorize("hasRole('MANAGER')")
+    @Operation(summary = "Phân công kỹ thuật viên (AGENT) xử lý ticket (PUT - Chỉ duy nhất Quản lý)")
     public ResponseEntity<ApiResponse<TicketResponse>> assignTicketPut(
             @PathVariable Long id,
             @Valid @RequestBody AssignTicketRequest request,
@@ -168,8 +171,8 @@ public class TicketController {
     }
 
     @PostMapping("/{id}/assign")
-    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
-    @Operation(summary = "Phân công người xử lý ticket (POST - tương thích CDN/WAF)")
+    @PreAuthorize("hasRole('MANAGER')")
+    @Operation(summary = "Phân công kỹ thuật viên (AGENT) xử lý ticket (POST - tương thích CDN/WAF, chỉ duy nhất Quản lý)")
     public ResponseEntity<ApiResponse<TicketResponse>> assignTicketPost(
             @PathVariable Long id,
             @Valid @RequestBody AssignTicketRequest request,

@@ -60,7 +60,7 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional(readOnly = true)
     public List<UserResponse> getActiveAgents() {
-        List<UserRole> staffRoles = List.of(UserRole.ADMIN, UserRole.MANAGER, UserRole.AGENT);
+        List<UserRole> technicianRoles = List.of(UserRole.AGENT);
         Map<Long, int[]> workloadMap = new HashMap<>();
 
         if (ticketRepository != null) {
@@ -88,7 +88,7 @@ public class UserServiceImpl implements UserService {
             }
         }
 
-        return userRepository.findByRoleInAndIsActiveTrueOrderByFullNameAsc(staffRoles).stream()
+        return userRepository.findByRoleInAndIsActiveTrueOrderByFullNameAsc(technicianRoles).stream()
                 .map(u -> {
                     UserResponse dto = DtoMapper.toUserResponse(u);
                     int[] counts = workloadMap.getOrDefault(u.getId(), new int[4]);

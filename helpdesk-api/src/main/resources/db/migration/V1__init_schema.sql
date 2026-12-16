@@ -419,31 +419,44 @@ CREATE INDEX IF NOT EXISTS idx_notifications_created_at ON notifications(created
 
 -- 1. ROLES & PERMISSIONS
 INSERT INTO roles (code, name, description) VALUES
-('ADMIN', 'Quản trị viên Hệ thống', 'Toàn quyền cấu hình hệ thống, quản lý tài khoản, phòng ban, danh mục, SLA, báo cáo và vận hành ticket'),
-('MANAGER', 'Quản lý / Trưởng bộ phận', 'Phân loại, phân công ticket, giám sát SLA, xem báo cáo thống kê, quản lý tri thức và phê duyệt nhân sự'),
-('AGENT', 'Nhân viên phụ trách / Kỹ thuật viên', 'Chỉ xem, trao đổi và xử lý các phiếu được phân công trực tiếp cho mình; quản lý cơ sở tri thức'),
+('ADMIN', 'Quản trị viên Hệ thống', 'Quản trị cấu hình hệ thống, tài khoản, phòng ban, danh mục, SLA, Chatbot AI, xem báo cáo và giám sát ticket (không trực tiếp phân công hoặc xử lý trạng thái ticket)'),
+('MANAGER', 'Quản lý / Trưởng bộ phận', 'Chỉ duy nhất Quản lý được phân công ticket cho Kỹ thuật viên (AGENT); điều chỉnh ưu tiên SLA, xem báo cáo thống kê, quản lý tri thức và phê duyệt nhân sự'),
+('AGENT', 'Nhân viên phụ trách / Kỹ thuật viên', 'Chỉ xem, trao đổi, tiếp nhận (IN_PROGRESS), tạm dừng (PENDING) và giải quyết (RESOLVED) các phiếu đang được Quản lý phân công trực tiếp cho mình; quản lý cơ sở tri thức'),
 ('CUSTOMER', 'Người dùng / Cán bộ nhân viên', 'Tạo phiếu yêu cầu, theo dõi phiếu của chính mình, trao đổi, xác nhận kết quả, đánh giá dịch vụ và tra cứu tri thức')
-ON CONFLICT (code) DO NOTHING;
+ON CONFLICT (code) DO UPDATE
+SET name = EXCLUDED.name,
+    description = EXCLUDED.description;
 
 INSERT INTO permissions (code, name, module) VALUES
 ('TICKET_CREATE_OWN', 'Tạo và theo dõi phiếu yêu cầu cá nhân', 'TICKET'),
-('TICKET_HANDLE_ASSIGNED', 'Xem, trao đổi và xử lý phiếu được phân công', 'TICKET'),
-('TICKET_DISPATCH_ALL', 'Xem toàn bộ phiếu, phân loại ưu tiên và phân công nhân sự', 'TICKET'),
+('TICKET_HANDLE_ASSIGNED', 'Tiếp nhận, tạm dừng và giải quyết phiếu được phân công (Chỉ AGENT)', 'TICKET'),
+('TICKET_DISPATCH_ALL', 'Phân công Kỹ thuật viên phụ trách phiếu hỗ trợ (Chỉ MANAGER)', 'TICKET'),
 ('KB_READ', 'Tra cứu và đánh giá bài viết Cơ sở tri thức', 'KNOWLEDGE_BASE'),
 ('KB_MANAGE', 'Thêm, sửa, ẩn/hiện và xóa bài viết Cơ sở tri thức', 'KNOWLEDGE_BASE'),
 ('REPORT_VIEW', 'Xem và xuất báo cáo thống kê hiệu suất & SLA', 'REPORT'),
 ('USER_APPROVE_STAFF', 'Tạo tài khoản Nhân viên/Kỹ thuật viên và phê duyệt tự đăng ký', 'USER'),
-('SYSTEM_ADMIN', 'Quản trị toàn diện tài khoản, phòng ban, danh mục và chính sách SLA', 'ADMIN'),
+('SYSTEM_ADMIN', 'Quản trị toàn diện tài khoản, phòng ban, danh mục, SLA và Chatbot AI', 'ADMIN'),
 ('CHATBOT_QUERY', 'Hỏi đáp Trợ lý ảo AI theo phạm vi phân quyền RBAC', 'CHATBOT')
-ON CONFLICT (code) DO NOTHING;
+ON CONFLICT (code) DO UPDATE
+SET name = EXCLUDED.name,
+    module = EXCLUDED.module;
+
+DELETE FROM role_permissions
+WHERE (role_id = (SELECT id FROM roles WHERE code = 'ADMIN')
+       AND permission_id IN (SELECT id FROM permissions WHERE code IN ('TICKET_DISPATCH_ALL', 'TICKET_HANDLE_ASSIGNED')))
+   OR (role_id = (SELECT id FROM roles WHERE code = 'MANAGER')
+       AND permission_id IN (SELECT id FROM permissions WHERE code IN ('TICKET_HANDLE_ASSIGNED')));
 
 INSERT INTO role_permissions (role_id, permission_id)
-SELECT r.id, p.id FROM roles r CROSS JOIN permissions p WHERE r.code = 'ADMIN'
+SELECT r.id, p.id FROM roles r JOIN permissions p ON p.code IN (
+    'TICKET_CREATE_OWN', 'KB_READ', 'KB_MANAGE', 'REPORT_VIEW',
+    'USER_APPROVE_STAFF', 'SYSTEM_ADMIN', 'CHATBOT_QUERY'
+) WHERE r.code = 'ADMIN'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM roles r JOIN permissions p ON p.code IN (
-    'TICKET_CREATE_OWN', 'TICKET_HANDLE_ASSIGNED', 'TICKET_DISPATCH_ALL',
+    'TICKET_CREATE_OWN', 'TICKET_DISPATCH_ALL',
     'KB_READ', 'KB_MANAGE', 'REPORT_VIEW', 'USER_APPROVE_STAFF', 'CHATBOT_QUERY'
 ) WHERE r.code = 'MANAGER'
 ON CONFLICT DO NOTHING;
@@ -593,10 +606,11 @@ ON CONFLICT (id) DO NOTHING;
 -- CHUẨN HÓA & BẢO TOÀN DỮ LIỆU (GỘP TỪ CÁC BẢN SỬA LỖI TRƯỚC)
 -- ==============================================================================
 
--- 1. Tự động gán người phụ trách hợp lệ cho các phiếu cũ đã qua bước NEW nhưng chưa có assignee_id
+-- 1. Tự động chuẩn hóa người phụ trách hợp lệ (bắt buộc role = 'AGENT' đang hoạt động) cho các phiếu chưa đóng
 WITH resolved_handlers AS (
     SELECT
         t.id AS ticket_id,
+        COALESCE(old_u.full_name, 'Chưa phân công') AS prev_assignee_name,
         COALESCE(
             (
                 SELECT th.changed_by
@@ -604,7 +618,7 @@ WITH resolved_handlers AS (
                 JOIN users u ON u.id = th.changed_by
                 WHERE th.ticket_id = t.id
                   AND u.is_active = TRUE
-                  AND u.role IN ('ADMIN', 'MANAGER', 'AGENT')
+                  AND u.role = 'AGENT'
                 ORDER BY th.created_at DESC, th.id DESC
                 LIMIT 1
             ),
@@ -614,7 +628,7 @@ WITH resolved_handlers AS (
                 JOIN users u ON u.id = tc.user_id
                 WHERE tc.ticket_id = t.id
                   AND u.is_active = TRUE
-                  AND u.role IN ('ADMIN', 'MANAGER', 'AGENT')
+                  AND u.role = 'AGENT'
                 ORDER BY tc.created_at DESC, tc.id DESC
                 LIMIT 1
             ),
@@ -622,18 +636,23 @@ WITH resolved_handlers AS (
                 SELECT u.id
                 FROM users u
                 WHERE u.is_active = TRUE
-                  AND u.role IN ('ADMIN', 'MANAGER', 'AGENT')
-                ORDER BY CASE u.role
-                    WHEN 'ADMIN' THEN 1
-                    WHEN 'MANAGER' THEN 2
-                    ELSE 3
+                  AND u.role = 'AGENT'
+                ORDER BY CASE
+                    WHEN t.department_id IS NOT NULL AND u.department_id = t.department_id THEN 0
+                    ELSE 1
                 END, u.id ASC
                 LIMIT 1
             )
         ) AS handler_id
     FROM tickets t
-    WHERE t.assignee_id IS NULL
-      AND t.status IN ('ASSIGNED', 'IN_PROGRESS', 'PENDING', 'RESOLVED', 'CLOSED')
+    LEFT JOIN users old_u ON old_u.id = t.assignee_id
+    WHERE t.status IN ('ASSIGNED', 'IN_PROGRESS', 'PENDING', 'RESOLVED')
+      AND (
+          t.assignee_id IS NULL
+          OR old_u.id IS NULL
+          OR old_u.role <> 'AGENT'
+          OR old_u.is_active = FALSE
+      )
 ),
 updated_tickets AS (
     UPDATE tickets t
@@ -642,14 +661,18 @@ updated_tickets AS (
     FROM resolved_handlers rh
     WHERE t.id = rh.ticket_id
       AND rh.handler_id IS NOT NULL
-    RETURNING t.id AS ticket_id, rh.handler_id
+      AND t.assignee_id IS DISTINCT FROM rh.handler_id
+    RETURNING t.id AS ticket_id, rh.handler_id, rh.prev_assignee_name
 )
 INSERT INTO ticket_history (ticket_id, changed_by, field_name, old_value, new_value, action, created_at)
 SELECT
     ut.ticket_id,
-    ut.handler_id,
+    COALESCE(
+        (SELECT m.id FROM users m WHERE m.role = 'MANAGER' AND m.is_active = TRUE ORDER BY m.id ASC LIMIT 1),
+        ut.handler_id
+    ),
     'assignee_id',
-    'Chưa phân công',
+    ut.prev_assignee_name,
     u.full_name,
     'ASSIGNED',
     CURRENT_TIMESTAMP

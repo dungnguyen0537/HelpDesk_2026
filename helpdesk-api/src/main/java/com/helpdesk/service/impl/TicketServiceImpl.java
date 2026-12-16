@@ -190,9 +190,12 @@ public class TicketServiceImpl implements TicketService {
         User currentUser = userRepository.findByUsername(currentUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
 
-        // Role check: Customers can only cancel their own ticket if NEW/ASSIGNED, or close/reopen if RESOLVED
+        // Role check:
+        // - CUSTOMER: can only cancel own ticket if NEW/ASSIGNED, or close/reopen if RESOLVED
+        // - AGENT: ONLY the assigned AGENT can transition to IN_PROGRESS / PENDING / RESOLVED
+        // - MANAGER / ADMIN: strictly forbidden from accepting or resolving tickets
         if (currentUser.getRole() == UserRole.CUSTOMER) {
-            if (!ticket.getCreator().getId().equals(currentUser.getId())) {
+            if (ticket.getCreator() == null || !ticket.getCreator().getId().equals(currentUser.getId())) {
                 throw new ForbiddenException("Bạn không có quyền cập nhật ticket này");
             }
             if (request.getStatus() == TicketStatus.CANCELLED) {
@@ -206,24 +209,19 @@ public class TicketServiceImpl implements TicketService {
             } else {
                 throw new ForbiddenException("Khách hàng chỉ có quyền hủy, xác nhận đóng hoặc mở lại phiếu của mình");
             }
-        } else {
+        } else if (currentUser.getRole() == UserRole.AGENT) {
             validateAccess(ticket, currentUser);
+            if (ticket.getStatus() == TicketStatus.CLOSED || ticket.getStatus() == TicketStatus.CANCELLED) {
+                throw new BadRequestException("Phiếu đã đóng hoặc đã hủy, không thể thay đổi trạng thái xử lý");
+            }
             TicketStatus requestedStatus = request.getStatus();
-            if (currentUser.getRole() == UserRole.AGENT) {
-                if (requestedStatus != TicketStatus.IN_PROGRESS
-                        && requestedStatus != TicketStatus.PENDING
-                        && requestedStatus != TicketStatus.RESOLVED) {
-                    throw new ForbiddenException("Nhân viên phụ trách chỉ có quyền tiếp nhận, tạm dừng chờ phản hồi hoặc đánh dấu đã giải quyết phiếu được giao");
-                }
+            if (requestedStatus != TicketStatus.IN_PROGRESS
+                    && requestedStatus != TicketStatus.PENDING
+                    && requestedStatus != TicketStatus.RESOLVED) {
+                throw new ForbiddenException("Kỹ thuật viên chỉ có quyền tiếp nhận (IN_PROGRESS), tạm dừng chờ phản hồi (PENDING) hoặc đánh dấu đã giải quyết (RESOLVED) phiếu được giao");
             }
-            boolean requiresAssignee = requestedStatus == TicketStatus.ASSIGNED
-                    || requestedStatus == TicketStatus.IN_PROGRESS
-                    || requestedStatus == TicketStatus.PENDING
-                    || requestedStatus == TicketStatus.RESOLVED
-                    || requestedStatus == TicketStatus.CLOSED;
-            if (requiresAssignee && ticket.getAssignee() == null) {
-                throw new BadRequestException("Bắt buộc phải phân công người phụ trách ticket trước khi tiếp nhận xử lý");
-            }
+        } else {
+            throw new ForbiddenException("Quản lý và Quản trị viên không được tiếp nhận hoặc giải quyết phiếu — chỉ Kỹ thuật viên (AGENT) đang được phân công mới được chuyển trạng thái xử lý");
         }
 
         TicketStatus oldStatus = ticket.getStatus();
@@ -492,8 +490,12 @@ public class TicketServiceImpl implements TicketService {
         User currentUser = userRepository.findByUsername(currentUsername)
                 .orElseThrow(() -> new ResourceNotFoundException("Người dùng", "username", currentUsername));
 
-        if (currentUser.getRole() == UserRole.CUSTOMER || currentUser.getRole() == UserRole.AGENT) {
-            throw new ForbiddenException("Chỉ Quản lý hoặc Quản trị viên mới có quyền phân công hoặc điều phối phiếu hỗ trợ");
+        if (currentUser.getRole() != UserRole.MANAGER) {
+            throw new ForbiddenException("Chỉ duy nhất Quản lý (MANAGER) mới có quyền phân công hoặc điều phối phiếu hỗ trợ");
+        }
+
+        if (ticket.getStatus() == TicketStatus.CLOSED || ticket.getStatus() == TicketStatus.CANCELLED) {
+            throw new BadRequestException("Không thể thay đổi phân công cho phiếu đã đóng hoặc đã hủy");
         }
 
         User oldAssignee = ticket.getAssignee();
@@ -502,6 +504,9 @@ public class TicketServiceImpl implements TicketService {
                 && ticket.getStatus() != TicketStatus.CANCELLED;
 
         if (request == null || request.getAssigneeId() == null) {
+            if (ticket.getStatus() == TicketStatus.RESOLVED) {
+                throw new BadRequestException("Phiếu đã giải quyết đang chờ người dùng nghiệm thu, chỉ có thể chuyển giao sang Kỹ thuật viên khác chứ không thể bỏ trống người phụ trách");
+            }
             if (oldAssignee != null) {
                 ticket.setAssignee(null);
                 if (ticket.getStatus() == TicketStatus.ASSIGNED
@@ -537,8 +542,8 @@ public class TicketServiceImpl implements TicketService {
         User assignee = userRepository.findById(request.getAssigneeId())
                 .orElseThrow(() -> new ResourceNotFoundException("Kỹ thuật viên", "id", request.getAssigneeId()));
 
-        if (assignee.getRole() == UserRole.CUSTOMER || !Boolean.TRUE.equals(assignee.getIsActive())) {
-            throw new BadRequestException("Chỉ có thể phân công cho nhân viên kỹ thuật / quản lý đang hoạt động");
+        if (assignee.getRole() != UserRole.AGENT || !Boolean.TRUE.equals(assignee.getIsActive())) {
+            throw new BadRequestException("Chỉ cho phép phân công phiếu cho tài khoản Kỹ thuật viên (AGENT) đang hoạt động");
         }
 
         boolean isSameAssignee = oldAssignee != null && oldAssignee.getId().equals(assignee.getId());

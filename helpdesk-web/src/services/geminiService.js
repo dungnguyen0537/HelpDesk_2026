@@ -88,7 +88,7 @@ const ROLE_PERMISSION_RULES = {
   MANAGER:
     'Được phép TRA CỨU (chỉ đọc) hàng đợi ticket, tiến độ SLA, điều phối phân công kỹ thuật viên, báo cáo hiệu suất và quy trình duyệt tài khoản Nhân viên/Kỹ thuật viên KHI NGƯỜI DÙNG CHỦ ĐỘNG HỎI. Không có quyền chỉnh sửa cấu trúc Phòng ban / Danh mục / Chính sách SLA gốc của Admin.',
   AGENT:
-    'CHỈ ĐƯỢC PHÉP tra cứu (chỉ đọc) các phiếu hỗ trợ đã được Quản lý / Admin phân công trực tiếp cho chính tài khoản Kỹ thuật viên này, quy định SLA và tài liệu Cơ sở tri thức KHI NGƯỜI DÙNG CHỦ ĐỘNG HỎI. TUYỆT ĐỐI KHÔNG tiết lộ danh sách phiếu chưa phân công toàn hệ thống, phiếu của kỹ thuật viên khác, quản trị tài khoản hoặc báo cáo quản lý.',
+    'CHỈ ĐƯỢC PHÉP tra cứu (chỉ đọc) các phiếu hỗ trợ đã được Quản lý (MANAGER) phân công trực tiếp cho chính tài khoản Kỹ thuật viên này, quy định SLA và tài liệu Cơ sở tri thức KHI NGƯỜI DÙNG CHỦ ĐỘNG HỎI. TUYỆT ĐỐI KHÔNG tiết lộ danh sách phiếu chưa phân công toàn hệ thống, phiếu của kỹ thuật viên khác, quản trị tài khoản hoặc báo cáo quản lý.',
   CUSTOMER:
     'CHỈ ĐƯỢC PHÉP tra cứu các phiếu do chính tài khoản này khởi tạo, tài liệu hướng dẫn Cơ sở tri thức công khai, thời gian cam kết SLA chung và thao tác trên Cổng thông tin (/portal). TUYỆT ĐỐI CẤM tiết lộ tổng số phiếu hệ thống, danh sách phiếu của người khác, hàng đợi chưa phân công, ghi chú nội bộ kỹ thuật hoặc dữ liệu quản trị.',
 };
@@ -978,9 +978,9 @@ ${ticketLines}`
   } else if (intent.type === 'ROLE_RBAC') {
     sections.push(
       `MA TRẬN PHÂN QUYỀN 4 VAI TRÒ HỆ THỐNG HELPDESK:
-- Quản trị viên Hệ thống (ADMIN): Toàn quyền cấu hình Người dùng (/admin/users), Phòng ban (/admin/departments), Danh mục (/admin/categories), Chính sách SLA (/admin/sla-policies), Quản lý Chatbot AI (/admin/chatbot), Báo cáo (/reports), điều phối/xử lý Ticket và Cơ sở tri thức.
-- Quản lý / Trưởng bộ phận (MANAGER): Điều phối, phân công/thu hồi Ticket, chỉnh mức ưu tiên SLA, giám sát leo thang P1, xem Báo cáo (/reports), phê duyệt đăng ký và tạo tài khoản Nhân viên/Kỹ thuật viên (/admin/users).
-- Kỹ thuật viên / Nhân viên phụ trách (AGENT): Chỉ xem, trao đổi và xử lý các phiếu được Quản lý hoặc Admin phân công trực tiếp cho mình (/tickets), phản hồi công khai & ghi chú nội bộ, tạm dừng SLA khi chờ người dùng, ghi nhận nguyên nhân/giải pháp và quản lý bài viết Cơ sở tri thức (/knowledge-base).
+- Quản trị viên Hệ thống (ADMIN): Quản trị cấu hình Người dùng (/admin/users), Phòng ban (/admin/departments), Danh mục (/admin/categories), Chính sách SLA (/admin/sla-policies), Quản lý Chatbot AI (/admin/chatbot), xem Báo cáo (/reports), giám sát Ticket và quản lý Cơ sở tri thức (không trực tiếp phân công hoặc bấm Tiếp nhận / Giải quyết phiếu).
+- Quản lý / Trưởng bộ phận (MANAGER): Chỉ duy nhất Quản lý được phân công/thu hồi Ticket và chỉ được giao cho tài khoản Kỹ thuật viên (AGENT); chỉnh mức ưu tiên SLA, giám sát leo thang P1, xem Báo cáo (/reports), phê duyệt đăng ký và tạo tài khoản Nhân viên/Kỹ thuật viên (/admin/users) — không trực tiếp bấm Tiếp nhận / Giải quyết phiếu.
+- Kỹ thuật viên / Nhân viên phụ trách (AGENT): Chỉ xem, trao đổi và trực tiếp chuyển trạng thái Tiếp nhận (IN_PROGRESS), Chờ người dùng (PENDING) hoặc Giải quyết phiếu (RESOLVED) trên các phiếu đang được Quản lý phân công cho mình (/tickets); quản lý bài viết Cơ sở tri thức (/knowledge-base).
 - Cán bộ / Nhân viên (CUSTOMER): Dùng Cổng tự phục vụ (/portal), tra cứu FAQ (/portal/faq), tạo phiếu mới (/portal/create-ticket), chỉ xem và phản hồi trên phiếu của chính mình (/portal/my-tickets), hủy phiếu khi chưa tiếp nhận, mở lại phiếu hoặc đánh giá CSAT khi đóng.`
     );
   } else if (intent.type === 'SLA_POLICY') {
@@ -1146,7 +1146,7 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
     if (!found) {
       if (ctx.role === 'AGENT') {
         return finish(
-          `Không tìm thấy phiếu mã **${targetCode}** trong danh sách phiếu được phân công cho bạn (**${ROLE_LABELS.AGENT}**). Theo quy định phân quyền, Nhân viên phụ trách chỉ được xem và xử lý các phiếu đã được Quản lý / Admin giao trực tiếp tại [Phiếu được giao](/tickets).`
+          `Không tìm thấy phiếu mã **${targetCode}** trong danh sách phiếu được phân công cho bạn (**${ROLE_LABELS.AGENT}**). Theo quy định phân quyền, Nhân viên phụ trách chỉ được xem và xử lý các phiếu đã được Quản lý (MANAGER) giao trực tiếp tại [Phiếu được giao](/tickets).`
         );
       }
       return finish(
@@ -1207,7 +1207,7 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
 
     if (ctx.role === 'AGENT' && intent.asksSystemWideStats) {
       return finish(
-        `Tài khoản của bạn đang ở vai trò **${ROLE_LABELS.AGENT}**, chỉ có quyền xem và xử lý các phiếu được Quản lý / Admin phân công trực tiếp cho mình (không có quyền xem toàn bộ hàng đợi chưa phân công hoặc phiếu của nhân sự khác).\n- Bạn hiện có **${ctx.kpis.total}** phiếu được giao, xem chi tiết tại [Phiếu được giao](/tickets).`
+        `Tài khoản của bạn đang ở vai trò **${ROLE_LABELS.AGENT}**, chỉ có quyền xem và xử lý các phiếu được Quản lý (MANAGER) phân công trực tiếp cho mình (không có quyền xem toàn bộ hàng đợi chưa phân công hoặc phiếu của nhân sự khác).\n- Bạn hiện có **${ctx.kpis.total}** phiếu được giao, xem chi tiết tại [Phiếu được giao](/tickets).`
       );
     }
     if (ctx.role === 'AGENT') {
@@ -1260,9 +1260,9 @@ export function buildGroundedLocalAnswer(userMessage = '', ctx) {
     return finish(
       [
         'Hệ thống HelpDesk phân quyền theo **4 vai trò độc lập (RBAC)**:',
-        '- **1. Quản trị viên Hệ thống (ADMIN)**: Toàn quyền cấu hình Người dùng, Phòng ban, Danh mục sự cố, Chính sách SLA, Quản lý Chatbot AI (/admin/chatbot), xem Báo cáo SLA và điều phối/xử lý mọi Ticket.',
-        '- **2. Quản lý / Trưởng bộ phận (MANAGER)**: Điều phối, phân công hoặc thu hồi Ticket; điều chỉnh mức ưu tiên SLA; giám sát leo thang P1; xem Báo cáo hiệu suất (/reports); phê duyệt tài khoản tự đăng ký và tạo tài khoản Nhân viên / Kỹ thuật viên (/admin/users).',
-        '- **3. Kỹ thuật viên / Nhân viên phụ trách (AGENT)**: Chỉ xem, trao đổi và xử lý các phiếu được Quản lý hoặc Admin phân công cho mình; tạm dừng SLA khi chờ phản hồi người dùng; ghi nhận nguyên nhân & giải pháp; quản lý bài viết Cơ sở tri thức (/knowledge-base).',
+        '- **1. Quản trị viên Hệ thống (ADMIN)**: Quản trị cấu hình Người dùng, Phòng ban, Danh mục sự cố, Chính sách SLA, Quản lý Chatbot AI (/admin/chatbot), xem Báo cáo SLA và giám sát toàn bộ Ticket (không trực tiếp phân công hay bấm Tiếp nhận / Giải quyết phiếu).',
+        '- **2. Quản lý / Trưởng bộ phận (MANAGER)**: Duy nhất có quyền phân công hoặc thu hồi Ticket (chỉ giao cho Kỹ thuật viên AGENT); điều chỉnh mức ưu tiên SLA; giám sát leo thang P1; xem Báo cáo hiệu suất (/reports); phê duyệt tài khoản tự đăng ký và tạo tài khoản Nhân viên / Kỹ thuật viên (/admin/users) — không trực tiếp bấm Tiếp nhận / Giải quyết phiếu.',
+        '- **3. Kỹ thuật viên / Nhân viên phụ trách (AGENT)**: Chỉ tài khoản AGENT đang được Quản lý phân công mới có quyền xem, trao đổi và chuyển trạng thái Tiếp nhận (IN_PROGRESS), Chờ phản hồi người dùng (PENDING) hoặc Giải quyết phiếu (RESOLVED); quản lý bài viết Cơ sở tri thức (/knowledge-base).',
         '- **4. Cán bộ / Nhân viên (CUSTOMER)**: Sử dụng Cổng tự phục vụ (/portal), tra cứu FAQ, chỉ xem được phiếu do chính mình tạo, phản hồi/đính kèm tệp, hủy phiếu khi chưa tiếp nhận, mở lại phiếu và đánh giá CSAT khi đóng phiếu.',
       ].join('\n')
     );

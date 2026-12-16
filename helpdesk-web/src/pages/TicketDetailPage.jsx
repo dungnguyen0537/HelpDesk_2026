@@ -127,8 +127,12 @@ export default function TicketDetailPage() {
   const allUsers = useUserStore((state) => state.users);
   const { categories: kbCategories, addArticle: addKbArticle } = useKnowledgeStore();
 
-  const isStaff = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'AGENT';
-  const isDispatcher = user?.role === 'ADMIN' || user?.role === 'MANAGER';
+  const isAdmin = user?.role === 'ADMIN';
+  const isManager = user?.role === 'MANAGER';
+  const isAgent = user?.role === 'AGENT';
+  const isStaff = isAdmin || isManager || isAgent;
+  const canSuperviseAllTickets = isAdmin || isManager;
+  const canAssignTicket = isManager;
   const backendMode = isBackendSession();
 
   const [backendAgents, setBackendAgents] = useState([]);
@@ -139,7 +143,7 @@ export default function TicketDetailPage() {
   const [clockNow, setClockNow] = useState(() => Date.now());
 
   const loadBackendAgents = React.useCallback(() => {
-    if (!isStaff || !isBackendSession()) return;
+    if (!canAssignTicket || !isBackendSession()) return;
     setIsLoadingAgents(true);
     ticketApi
       .getAgents()
@@ -151,18 +155,16 @@ export default function TicketDetailPage() {
       .finally(() => {
         setIsLoadingAgents(false);
       });
-  }, [isStaff]);
+  }, [canAssignTicket]);
 
   useEffect(() => {
     loadBackendAgents();
   }, [loadBackendAgents]);
 
-  // Dynamic list of active staff: in real backend sessions, strictly use PostgreSQL /users/agents IDs
+  // Dynamic list of active AGENT technicians only (matching backend UserServiceImpl.getActiveAgents())
   const sourceStaffUsers = backendMode
-    ? backendAgents.filter((u) => u.isActive !== false)
-    : allUsers.filter(
-        (u) => u.isActive && (u.role === 'AGENT' || u.role === 'MANAGER' || u.role === 'ADMIN')
-      );
+    ? backendAgents.filter((u) => u.isActive !== false && (!u.role || u.role === 'AGENT'))
+    : allUsers.filter((u) => u.isActive && u.role === 'AGENT');
 
   const hasLoadedBackendTickets = !backendMode || tickets.some((t) => t.backendId != null);
 
@@ -386,28 +388,36 @@ export default function TicketDetailPage() {
     prevCommentCountRef.current = currentVisibleCommentCount;
   }, [currentVisibleCommentCount, id, activeCommentTab]);
 
+  const isAssignedAgent = (() => {
+    if (!ticket || !user || !isAgent) return false;
+    const currentUserId = user.backendId ?? user.id;
+    if (
+      ticket.assigneeId != null &&
+      currentUserId != null &&
+      (!isBackendSession() || ticket.backendId != null) &&
+      Number(ticket.assigneeId) === Number(currentUserId)
+    ) {
+      return true;
+    }
+    const agentBaseName = (user.fullName || '').split('(')[0].toLowerCase().trim();
+    const tAssigneeBase = (ticket.assignee || ticket.assignedTo || '')
+      .split('(')[0]
+      .toLowerCase()
+      .trim();
+    return Boolean(agentBaseName && tAssigneeBase && agentBaseName === tAssigneeBase);
+  })();
+
+  const canProcessTicketStatus = isAssignedAgent;
+
   // Enforce strict access control:
-  // - ADMIN / MANAGER: full access
+  // - ADMIN / MANAGER: supervisory & dispatch view access
   // - AGENT: strictly only tickets assigned to them (UC06 / Section 2.6.6)
   // - CUSTOMER: strictly only tickets created by them (UC03 / Section 2.6.3)
   const hasTicketAccess = (() => {
     if (!ticket || !user) return false;
-    if (isDispatcher) return true;
-    if (user.role === 'AGENT') {
-      if (
-        ticket.assigneeId &&
-        user.id &&
-        (!isBackendSession() || ticket.backendId) &&
-        Number(ticket.assigneeId) === Number(user.id)
-      ) {
-        return true;
-      }
-      const agentFullName = (user.fullName || '').toLowerCase().trim();
-      const tAssigneeBase = (ticket.assignee || ticket.assignedTo || '')
-        .split('(')[0]
-        .toLowerCase()
-        .trim();
-      return Boolean(agentFullName && tAssigneeBase && agentFullName === tAssigneeBase);
+    if (canSuperviseAllTickets) return true;
+    if (isAgent) {
+      return isAssignedAgent;
     }
     if (
       ticket.creatorId &&
@@ -493,8 +503,8 @@ export default function TicketDetailPage() {
   const focusAssigneeControl = () => {
     setAssigneeWarning(
       isAwaitingAcceptance
-        ? 'Bắt buộc phải phân công người phụ trách cho phiếu này trước khi Tiếp nhận xử lý.'
-        : 'Phiếu chưa có người phụ trách. Vui lòng chọn người phụ trách ở mục bên dưới.'
+        ? 'Vui lòng chọn Kỹ thuật viên (AGENT) phụ trách phiếu ở mục bên dưới để kỹ thuật viên tiếp nhận xử lý.'
+        : 'Phiếu chưa có Kỹ thuật viên phụ trách. Vui lòng chọn Kỹ thuật viên ở mục bên dưới.'
     );
     setHighlightAssigneeBox(true);
     setTimeout(() => setHighlightAssigneeBox(false), 2200);
@@ -505,6 +515,13 @@ export default function TicketDetailPage() {
   };
 
   const handleStatusChange = async (newStatus) => {
+    if (!canProcessTicketStatus) {
+      setAssigneeWarning(
+        'Quản lý và Quản trị viên không được bấm Tiếp nhận / Giải quyết phiếu — chỉ Kỹ thuật viên (AGENT) đang được gán mới được chuyển trạng thái xử lý.'
+      );
+      return;
+    }
+
     const requiresAssignedPerson = [
       'ASSIGNED',
       'IN_PROGRESS',
@@ -544,6 +561,13 @@ export default function TicketDetailPage() {
 
   const handleSubmitResolution = async (e) => {
     e.preventDefault();
+    if (!canProcessTicketStatus) {
+      setShowResolveModal(false);
+      setAssigneeWarning(
+        'Chỉ Kỹ thuật viên (AGENT) đang được phân công mới được đánh dấu giải quyết phiếu.'
+      );
+      return;
+    }
     if (!resolveForm.reason.trim() || !resolveForm.solution.trim()) return;
 
     const reason = resolveForm.reason.trim();
@@ -566,17 +590,27 @@ export default function TicketDetailPage() {
   };
 
   const handleAssigneeChange = async (selectedOptionValue) => {
+    if (!canAssignTicket) {
+      setAssigneeWarning('Chỉ duy nhất Quản lý (MANAGER) mới có quyền phân công phiếu hỗ trợ.');
+      return;
+    }
     if (selectedOptionValue.startsWith('legacy:')) return;
     setAssigneeWarning('');
 
     if (!selectedOptionValue) {
+      if (ticket.status === 'RESOLVED') {
+        setAssigneeWarning(
+          'Phiếu đã giải quyết đang chờ người dùng nghiệm thu, chỉ có thể chuyển giao sang Kỹ thuật viên khác.'
+        );
+        return;
+      }
       setIsSavingTicketMeta(true);
       try {
         const res = await assignTicket(ticket.id, '', null);
         if (res && res.ok === false) {
           setAssigneeWarning(res.error || 'Không thể hủy phân công trên máy chủ.');
         } else if (backendMode) {
-          showTimedSaveSuccess('Đã hủy phân công người phụ trách');
+          showTimedSaveSuccess('Đã hủy phân công kỹ thuật viên phụ trách');
         }
       } catch (err) {
         setAssigneeWarning(err?.message || 'Không thể hủy phân công trên máy chủ.');
@@ -590,7 +624,7 @@ export default function TicketDetailPage() {
       (tech) => String(tech.id) === String(selectedOptionValue) || tech.value === selectedOptionValue
     );
     if (!matchedTech) {
-      setAssigneeWarning('Không tìm thấy thông tin nhân sự đã chọn. Vui lòng tải lại danh sách.');
+      setAssigneeWarning('Không tìm thấy thông tin Kỹ thuật viên đã chọn. Vui lòng tải lại danh sách.');
       return;
     }
 
@@ -598,12 +632,12 @@ export default function TicketDetailPage() {
     try {
       const res = await assignTicket(ticket.id, matchedTech.value, matchedTech.id);
       if (res && res.ok === false) {
-        setAssigneeWarning(res.error || 'Không thể lưu phân công người phụ trách lên máy chủ.');
+        setAssigneeWarning(res.error || 'Không thể lưu phân công kỹ thuật viên lên máy chủ.');
       } else if (backendMode) {
         showTimedSaveSuccess(`Đã phân công: ${matchedTech.value}`);
       }
     } catch (err) {
-      setAssigneeWarning(err?.message || 'Không thể lưu phân công người phụ trách lên máy chủ.');
+      setAssigneeWarning(err?.message || 'Không thể lưu phân công kỹ thuật viên lên máy chủ.');
     } finally {
       setIsSavingTicketMeta(false);
     }
@@ -866,85 +900,106 @@ export default function TicketDetailPage() {
           </div>
         </div>
 
-        {/* Quick Resolution Controls according to ITSM specs & Role */}
+        {/* Quick Resolution Controls according to Separation-of-Duties RBAC */}
         <div className="flex flex-wrap items-center gap-2">
           {isStaff ? (
             <>
-              {ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED' && ticket.status !== 'CANCELLED' ? (
+              {canProcessTicketStatus && !isTicketClosedOrDone && (
                 <>
-                  {!hasAssignee && isDispatcher && (
-                    <button
-                      type="button"
-                      onClick={focusAssigneeControl}
-                      className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition-colors cursor-pointer"
-                      title="Bấm để chuyển đến mục chọn người phụ trách ở khung bên phải"
-                    >
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
-                      <span>
-                        {isAwaitingAcceptance
-                          ? 'Phân công người phụ trách trước khi tiếp nhận'
-                          : 'Chọn bổ sung người phụ trách cho phiếu'}
-                      </span>
-                    </button>
-                  )}
-
-                  {ticket.status !== 'WAITING_USER' ? (
+                  {ticket.status === 'NEW' || ticket.status === 'ASSIGNED' ? (
                     <Button
-                      variant="outline"
+                      variant="danger"
                       size="sm"
-                      disabled={!hasAssignee}
-                      onClick={() => handleStatusChange('WAITING_USER')}
-                      className="text-purple-700 hover:bg-purple-50 border-purple-300"
-                      title={
-                        !hasAssignee
-                          ? 'Bắt buộc phân công người phụ trách trước khi thao tác trạng thái xử lý'
-                          : 'Tạm dừng tính giờ SLA trong lúc đợi người dùng cung cấp thông tin'
-                      }
-                    >
-                      <Clock className="w-4 h-4 mr-1 text-purple-600" />
-                      Chờ người dùng (Dừng SLA)
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={!hasAssignee}
+                      disabled={isSavingTicketMeta}
                       onClick={() => handleStatusChange('IN_PROGRESS')}
-                      className="text-blue-700 hover:bg-blue-50 border-blue-300"
+                      title="Xác nhận bắt đầu tiếp nhận và xử lý phiếu được phân công"
                     >
-                      <RotateCcw className="w-4 h-4 mr-1 text-blue-600" />
-                      Tiếp tục xử lý (Chạy SLA)
+                      <ShieldAlert className="w-4 h-4 mr-1" />
+                      {isSavingTicketMeta ? 'Đang xử lý...' : 'Tiếp nhận xử lý'}
                     </Button>
-                  )}
-
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!hasAssignee}
-                    onClick={() => handleStatusChange('RESOLVED')}
-                    className="text-emerald-700 hover:bg-emerald-50 border-emerald-300"
-                    title={
-                      !hasAssignee
-                        ? 'Bắt buộc phân công người phụ trách trước khi đánh dấu giải quyết'
-                        : 'Ghi nhận nguyên nhân và giải pháp hoàn thành'
-                    }
-                  >
-                    <CheckCircle className="w-4 h-4 mr-1 text-emerald-600" />
-                    Đánh dấu đã giải quyết
-                  </Button>
+                  ) : ticket.status === 'IN_PROGRESS' ? (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isSavingTicketMeta}
+                        onClick={() => handleStatusChange('WAITING_USER')}
+                        className="text-purple-700 hover:bg-purple-50 border-purple-300"
+                        title="Tạm dừng tính giờ SLA trong lúc đợi người dùng cung cấp thông tin"
+                      >
+                        <Clock className="w-4 h-4 mr-1 text-purple-600" />
+                        Chờ người dùng (Dừng SLA)
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isSavingTicketMeta}
+                        onClick={() => handleStatusChange('RESOLVED')}
+                        className="text-emerald-700 hover:bg-emerald-50 border-emerald-300"
+                        title="Ghi nhận nguyên nhân và giải pháp hoàn thành"
+                      >
+                        <CheckCircle className="w-4 h-4 mr-1 text-emerald-600" />
+                        Đánh dấu đã giải quyết
+                      </Button>
+                    </>
+                  ) : isWaitingUser ? (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isSavingTicketMeta}
+                        onClick={() => handleStatusChange('IN_PROGRESS')}
+                        className="text-blue-700 hover:bg-blue-50 border-blue-300"
+                      >
+                        <RotateCcw className="w-4 h-4 mr-1 text-blue-600" />
+                        Tiếp tục xử lý (Chạy SLA)
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isSavingTicketMeta}
+                        onClick={() => handleStatusChange('RESOLVED')}
+                        className="text-emerald-700 hover:bg-emerald-50 border-emerald-300"
+                        title="Ghi nhận nguyên nhân và giải pháp hoàn thành"
+                      >
+                        <CheckCircle className="w-4 h-4 mr-1 text-emerald-600" />
+                        Đánh dấu đã giải quyết
+                      </Button>
+                    </>
+                  ) : ticket.status === 'RESOLVED' ? (
+                    <span className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                      <CheckCircle className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
+                      <span>Đã giải quyết — Chờ người dùng nghiệm thu</span>
+                    </span>
+                  ) : null}
                 </>
-              ) : ticket.status === 'RESOLVED' || ticket.status === 'CLOSED' ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!hasAssignee}
-                  onClick={() => handleStatusChange('IN_PROGRESS')}
-                  className="text-amber-700 hover:bg-amber-50 border-amber-300"
-                >
-                  <RotateCcw className="w-4 h-4 mr-1 text-amber-600" />
-                  Mở lại phiếu (Đang xử lý)
-                </Button>
-              ) : null}
+              )}
+
+              {isManager && !isTicketClosedOrDone && (
+                !hasAssignee ? (
+                  <button
+                    type="button"
+                    onClick={focusAssigneeControl}
+                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition-colors cursor-pointer"
+                    title="Bấm để chuyển đến mục chọn Kỹ thuật viên (AGENT) phụ trách ở khung bên phải"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
+                    <span>Phân công kỹ thuật viên phụ trách</span>
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-50 text-purple-800 border border-purple-200">
+                    <User className="w-3.5 h-3.5 text-purple-600 flex-shrink-0" />
+                    <span>Phụ trách: {ticket.assignee} (Kỹ thuật viên tiếp nhận &amp; xử lý)</span>
+                  </span>
+                )
+              )}
+
+              {isAdmin && !isTicketClosedOrDone && (
+                <span className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                  <Eye className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
+                  <span>Chế độ giám sát (Quản lý phân công · Kỹ thuật viên xử lý)</span>
+                </span>
+              )}
 
               {canPromoteToKb && (
                 <Button
@@ -956,23 +1011,6 @@ export default function TicketDetailPage() {
                 >
                   <BookOpen className="w-4 h-4 mr-1 text-primary-600" />
                   Lưu Giải Pháp Vào Cơ Sở Tri Thức
-                </Button>
-              )}
-
-              {(ticket.status === 'NEW' || ticket.status === 'ASSIGNED') && (
-                <Button
-                  variant="danger"
-                  size="sm"
-                  disabled={!hasAssignee || isSavingTicketMeta}
-                  onClick={() => handleStatusChange('IN_PROGRESS')}
-                  title={
-                    !hasAssignee
-                      ? 'Bắt buộc phải phân công người phụ trách trước khi bấm Tiếp nhận xử lý'
-                      : 'Xác nhận bắt đầu tiếp nhận xử lý phiếu'
-                  }
-                >
-                  <ShieldAlert className="w-4 h-4 mr-1" />
-                  {isSavingTicketMeta && hasAssignee ? 'Đang xử lý...' : 'Tiếp nhận xử lý'}
                 </Button>
               )}
             </>
@@ -1742,47 +1780,22 @@ export default function TicketDetailPage() {
 
               <div>
                 <label className="text-slate-500 block mb-1">Trạng thái phiếu:</label>
-                {isStaff ? (
-                  <>
-                    <select
-                      value={ticket.status}
-                      disabled={isSavingTicketMeta || (!isDispatcher && isTicketClosedOrDone)}
-                      onChange={(e) => handleStatusChange(e.target.value)}
-                      className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500 disabled:opacity-60"
-                    >
-                      {isDispatcher && <option value="NEW">Mới tạo (NEW)</option>}
-                      <option value="ASSIGNED" disabled={!hasAssignee || !isDispatcher}>
-                        Đã gán (ASSIGNED){!hasAssignee ? ' — Cần phân công trước' : ''}
+                {canProcessTicketStatus && !isTicketClosedOrDone && ticket.status !== 'RESOLVED' ? (
+                  <select
+                    value={ticket.status === 'PENDING' ? 'WAITING_USER' : ticket.status}
+                    disabled={isSavingTicketMeta}
+                    onChange={(e) => handleStatusChange(e.target.value)}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500 disabled:opacity-60"
+                  >
+                    {(ticket.status === 'NEW' || ticket.status === 'ASSIGNED') && (
+                      <option value={ticket.status} disabled>
+                        {statusInfo.label} (Hiện tại)
                       </option>
-                      <option value="IN_PROGRESS" disabled={!hasAssignee}>
-                        Đang xử lý (IN_PROGRESS){!hasAssignee ? ' — Chưa gán người phụ trách' : ''}
-                      </option>
-                      <option value="WAITING_USER" disabled={!hasAssignee}>
-                        Chờ khách (WAITING_USER){!hasAssignee ? ' — Cần phân công trước' : ''}
-                      </option>
-                      <option value="RESOLVED" disabled={!hasAssignee}>
-                        Đã giải quyết (RESOLVED){!hasAssignee ? ' — Cần phân công trước' : ''}
-                      </option>
-                      {isDispatcher && (
-                        <option value="CLOSED" disabled={!hasAssignee}>
-                          Đóng phiếu (CLOSED){!hasAssignee ? ' — Cần phân công trước' : ''}
-                        </option>
-                      )}
-                      {isDispatcher && <option value="CANCELLED">Đã hủy (CANCELLED)</option>}
-                      {!isDispatcher && (ticket.status === 'CLOSED' || ticket.status === 'CANCELLED') && (
-                        <option value={ticket.status} disabled>
-                          {statusInfo.label}
-                        </option>
-                      )}
-                    </select>
-                    {!hasAssignee && !isTicketClosedOrDone && (
-                      <span className="text-[11px] text-amber-700 font-medium block mt-1">
-                        {isAwaitingAcceptance
-                          ? 'Cần chỉ định người phụ trách bên dưới để mở khóa tiếp nhận xử lý.'
-                          : 'Phiếu đang mở nhưng chưa gán người phụ trách. Vui lòng chọn nhân sự bên dưới.'}
-                      </span>
                     )}
-                  </>
+                    <option value="IN_PROGRESS">Đang xử lý (IN_PROGRESS)</option>
+                    <option value="WAITING_USER">Chờ người dùng (PENDING / Dừng SLA)</option>
+                    <option value="RESOLVED">Đã giải quyết (RESOLVED)</option>
+                  </select>
                 ) : (
                   <div className="mt-1">
                     <span
@@ -1790,11 +1803,16 @@ export default function TicketDetailPage() {
                     >
                       {statusInfo.label}
                     </span>
+                    {canSuperviseAllTickets && !isTicketClosedOrDone && (
+                      <span className="text-[11px] text-slate-500 block mt-1">
+                        Chỉ Kỹ thuật viên (AGENT) đang được phân công mới được Tiếp nhận &amp; Giải quyết phiếu.
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
 
-              {isDispatcher ? (
+              {canSuperviseAllTickets && !isTicketClosedOrDone ? (
                 <div>
                   <label className="text-slate-500 block mb-1">Mức độ ưu tiên (SLA):</label>
                   <select
@@ -1843,24 +1861,31 @@ export default function TicketDetailPage() {
                 }
               >
                 <label className="text-slate-500 block mb-1">
-                  Kỹ thuật viên phụ trách: {isStaff && !isTicketClosedOrDone && <span className="text-rose-500">*</span>}
+                  Kỹ thuật viên phụ trách:{' '}
+                  {canAssignTicket && !isTicketClosedOrDone && <span className="text-rose-500">*</span>}
                 </label>
-                {isDispatcher ? (
+                {canAssignTicket ? (
                   <>
                     <select
                       ref={assigneeSelectRef}
                       value={selectedAssigneeOptionValue}
                       onChange={(e) => handleAssigneeChange(e.target.value)}
-                      disabled={isTicketClosedOrDone || isSavingTicketMeta || (backendMode && isLoadingAgents && dynamicTechnicians.length === 0)}
+                      disabled={
+                        isTicketClosedOrDone ||
+                        isSavingTicketMeta ||
+                        (backendMode && isLoadingAgents && dynamicTechnicians.length === 0)
+                      }
                       className={`w-full px-2.5 py-2 border rounded-lg font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-primary-500 disabled:bg-slate-100 disabled:text-slate-500 ${
                         !hasAssignee && !isTicketClosedOrDone
                           ? 'border-amber-400 bg-amber-50/40'
                           : 'border-slate-300 bg-white'
                       }`}
                     >
-                      <option value="">
+                      <option value="" disabled={ticket.status === 'RESOLVED'}>
                         {backendMode && isLoadingAgents && dynamicTechnicians.length === 0
-                          ? '-- Đang tải danh sách nhân sự... --'
+                          ? '-- Đang tải danh sách kỹ thuật viên... --'
+                          : ticket.status === 'RESOLVED'
+                          ? '-- Chỉ chuyển giao sang Kỹ thuật viên khác --'
                           : '-- Chưa phân công --'}
                       </option>
                       {dynamicTechnicians.map((tech) => (
@@ -1869,7 +1894,9 @@ export default function TicketDetailPage() {
                         </option>
                       ))}
                       {selectedAssigneeOptionValue.startsWith('legacy:') && ticket.assignee && (
-                        <option value={selectedAssigneeOptionValue}>{ticket.assignee}</option>
+                        <option value={selectedAssigneeOptionValue} disabled>
+                          {ticket.assignee}
+                        </option>
                       )}
                     </select>
                     {backendMode && !isLoadingAgents && dynamicTechnicians.length === 0 && (
@@ -1878,20 +1905,25 @@ export default function TicketDetailPage() {
                         onClick={loadBackendAgents}
                         className="mt-1 text-[11px] font-semibold text-primary-600 hover:underline cursor-pointer"
                       >
-                        Tải lại danh sách nhân sự hỗ trợ
+                        Tải lại danh sách Kỹ thuật viên (AGENT)
                       </button>
                     )}
                     {!hasAssignee && !isTicketClosedOrDone && (
                       <span className="text-[11px] text-amber-700 font-medium block mt-1">
-                        {isAwaitingAcceptance
-                          ? 'Bước 1 bắt buộc: Chọn người phụ trách để bật nút Tiếp nhận xử lý.'
-                          : 'Chọn người phụ trách để mở khóa các thao tác xử lý phiếu.'}
+                        Chọn Kỹ thuật viên (AGENT) để phân công tiếp nhận và xử lý phiếu.
                       </span>
                     )}
                   </>
                 ) : (
-                  <div className="font-semibold text-slate-800 text-xs mt-1">
-                    {ticket.assignedTo || ticket.assignee || 'Đang chờ điều phối'}
+                  <div className="mt-1">
+                    <div className="font-semibold text-slate-800 text-xs">
+                      {ticket.assignedTo || ticket.assignee || 'Chưa phân công (Chờ Quản lý điều phối)'}
+                    </div>
+                    {isAdmin && !isTicketClosedOrDone && (
+                      <span className="text-[11px] text-slate-500 block mt-0.5">
+                        Chỉ duy nhất Quản lý (MANAGER) có quyền phân công Kỹ thuật viên.
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
