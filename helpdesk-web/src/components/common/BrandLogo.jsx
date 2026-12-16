@@ -17,7 +17,7 @@ export default function BrandLogo({
     sm: 'w-8 h-8 sm:w-9 sm:h-9',
     md: 'w-9 h-9',
     lg: 'w-12 h-12',
-    xl: 'w-15 h-15',
+    xl: 'w-14 h-14',
   };
 
   const titleClasses = {
