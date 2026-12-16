@@ -14,38 +14,49 @@ export default function BrandLogo({
   const sheenGradId = `hdSheen_${rawId}`;
 
   const iconSizeClasses = {
-    sm: 'w-8 h-8 sm:w-9 sm:h-9',
+    sm: 'w-8 h-8',
     md: 'w-9 h-9',
-    lg: 'w-12 h-12',
-    xl: 'w-14 h-14',
+    lg: 'w-10 h-10',
+    xl: 'w-11 h-11',
+  };
+
+  const iconPixelSizes = {
+    sm: 32,
+    md: 36,
+    lg: 40,
+    xl: 44,
   };
 
   const titleClasses = {
     sm: 'text-sm sm:text-base',
     md: 'text-base',
-    lg: 'text-xl sm:text-2xl',
-    xl: 'text-2xl',
+    lg: 'text-lg sm:text-xl',
+    xl: 'text-xl',
   };
 
+  const pxSize = iconPixelSizes[size] || iconPixelSizes.md;
   const isDark = theme === 'dark';
 
   return (
     <div
       className={`inline-flex ${
-        centered ? 'flex-col items-center text-center space-y-2.5' : 'items-center space-x-2.5'
+        centered ? 'flex-col items-center text-center space-y-1.5' : 'items-center space-x-2.5'
       } ${className}`}
     >
       {/* Custom Geometric Enterprise Vector Mark */}
       <div
+        style={{ width: `${pxSize}px`, height: `${pxSize}px` }}
         className={`${
           iconSizeClasses[size] || iconSizeClasses.md
-        } flex-shrink-0 rounded-2xl shadow-md select-none`}
+        } flex-shrink-0 rounded-xl shadow-sm select-none`}
       >
         <svg
+          width={pxSize}
+          height={pxSize}
           viewBox="0 0 64 64"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
-          className="w-full h-full"
+          className="w-full h-full block"
           aria-label="HelpDesk Enterprise Logo"
         >
           <defs>

@@ -151,7 +151,7 @@ export default function RegisterPage() {
     <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 py-8">
       <div className="max-w-lg w-full">
         {/* Brand Header */}
-        <div className="text-center mb-6">
+        <div className="text-center mb-5">
           <BrandLogo
             size="lg"
             centered

@@ -116,9 +116,9 @@ export default function LoginPage() {
     <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
       <div className="max-w-md w-full">
         {/* Brand Header */}
-        <div className="text-center mb-8">
+        <div className="text-center mb-6">
           <BrandLogo
-            size="xl"
+            size="lg"
             centered
             subtitle="Hệ thống Tiếp nhận & Giải quyết Sự cố Kỹ thuật"
           />
